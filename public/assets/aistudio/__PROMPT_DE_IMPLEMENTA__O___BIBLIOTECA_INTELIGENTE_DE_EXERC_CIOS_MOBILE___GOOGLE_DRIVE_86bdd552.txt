@@ -1,0 +1,68 @@
+# PROMPT DE IMPLEMENTAÇÃO — BIBLIOTECA INTELIGENTE DE EXERCÍCIOS MOBILE + GOOGLE DRIVE
+
+## 1. OBJETIVO PRINCIPAL
+
+Implementar no sistema uma Biblioteca Inteligente de Exercícios, com interface prioritariamente mobile, capaz de acessar pastas do Google Drive, importar vídeos e imagens de exercícios, identificar automaticamente os movimentos e organizar o conteúdo em um catálogo pesquisável.
+
+A aplicação deverá permitir visualizar, reproduzir, classificar, editar e utilizar os exercícios na montagem de fichas de treinamento.
+
+**IMPORTANTE:** Antes de programar, faça uma auditoria completa do repositório atual. Identifique arquitetura, linguagem, framework, banco de dados, autenticação, componentes existentes e integrações já implementadas.
+
+Não substitua tecnologias existentes sem justificativa técnica. Reaproveite componentes e estruturas já disponíveis. Evite duplicidade de telas, tabelas, serviços e funcionalidades.
+
+---
+
+## 2. INTEGRAÇÃO E ACESSO AO GOOGLE DRIVE
+
+Implementar uma área chamada **Fontes de Conteúdo**, com integração oficial à API do Google Drive.
+
+Cadastrar inicialmente estas duas fontes:
+
+**Fonte 01 — Animações de Treinos**
+https://drive.google.com/drive/folders/1ik-ZPox4l7U4sCYK_wloN6HFStKegv-g?usp=sharing
+
+ID da pasta:
+`1ik-ZPox4l7U4sCYK_wloN6HFStKegv-g`
+
+**Fonte 02 — 1.300 Animações de Treinos**
+https://drive.google.com/drive/folders/1L7nKu0ODoFmCiISu4uRdkOeKr7Htm4Xu?usp=sharing
+
+ID da pasta:
+`1L7nKu0ODoFmCiISu4uRdkOeKr7Htm4Xu`
+
+### Funcionalidades obrigatórias
+
+- Conectar a conta Google por OAuth 2.0.
+- Solicitar somente as permissões necessárias para leitura dos arquivos.
+- Permitir selecionar e cadastrar novas pastas do Drive.
+- Listar arquivos e subpastas recursivamente.
+- Identificar vídeos, imagens e outros formatos.
+- Importar metadados: nome, ID, formato, tamanho, data de modificação e link de origem.
+- Permitir sincronização individual ou de todas as fontes.
+- Identificar arquivos novos, modificados e removidos ou indisponíveis.
+- Evitar baixar novamente arquivos já processados.
+- Manter o vínculo com o arquivo original do Drive.
+- Permitir atualizar a biblioteca sem duplicar exercícios.
+
+A integração deve respeitar as permissões reais da conta Google. Não considerar um link compartilhado como autorização automática da API.
+
+Não alterar, mover ou excluir arquivos originais do Drive.
+
+---
+
+## 3. INTERFACE MOBILE-FIRST
+
+Criar uma interface otimizada para smartphones, sem perder compatibilidade com tablets e computadores.
+
+### Tela inicial — Biblioteca
+
+Apresentar:
+
+- Total de exercícios cadastrados.
+- Vídeos disponíveis.
+- Imagens disponíveis.
+- Exercícios aguardando identificação.
+- Exercícios aguardando validação.
+- Fontes conectadas.
+
+Utilizar

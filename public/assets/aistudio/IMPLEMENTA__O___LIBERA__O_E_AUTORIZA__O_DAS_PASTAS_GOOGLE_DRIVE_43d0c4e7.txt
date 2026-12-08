@@ -1,0 +1,20 @@
+### IMPLEMENTAÇÃO — LIBERAÇÃO E AUTORIZAÇÃO DAS PASTAS GOOGLE DRIVE
+
+Criar um módulo de gerenciamento de permissões de acesso ao Google Drive.
+
+O sistema deverá:
+
+1. Permitir conectar uma conta Google por OAuth 2.0.
+2. Permitir cadastrar links e IDs de pastas compartilhadas.
+3. Verificar se a pasta está acessível.
+4. Verificar se a conta possui autorização para listar arquivos.
+5. Identificar pastas privadas, públicas e compartilhadas.
+6. Exibir o status de conexão e permissão.
+7. Permitir atualizar e revogar a autorização.
+8. Permitir sincronização individual das pastas.
+9. Manter acesso somente de leitura aos arquivos originais.
+10. Informar claramente quando for necessário solicitar acesso ao proprietário.
+
+Criar indicadores de status: Conectado, Aguardando autorização, Sem permissão, Erro de acesso e Sincronizado.
+
+Não considerar uma pasta autorizada apenas porque seu link foi cadastrado. Validar o acesso efetivo pela API do Google Drive.

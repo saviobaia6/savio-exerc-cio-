@@ -1,0 +1,7 @@
+{
+  "name": "Biblioteca Inteligente de Exercícios",
+  "description": "Sistema automatizado de importação, identificação por IA, catalogação e montagem de treinos a partir do Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
