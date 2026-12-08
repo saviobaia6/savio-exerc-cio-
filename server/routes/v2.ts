@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import type Database from 'better-sqlite3';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { getDriveAuthMode, getMediaMode } from '../drive/client';
-import { requireAdmin, type AuthenticatedRequest, type UserRole } from '../middleware/auth';
+import { getDriveAuthMode, getMediaMode } from '../drive/client.ts';
+import { requireAdmin, type AuthenticatedRequest, type UserRole } from '../middleware/auth.ts';
 
 const PreferencesSchema = z.object({
   library_view_mode: z.enum(['grid', 'list']).optional(),

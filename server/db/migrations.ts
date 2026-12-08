@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { config } from '../config';
+import { config } from '../config.ts';
 
 function getColumns(db: Database.Database, table: string): Set<string> {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;

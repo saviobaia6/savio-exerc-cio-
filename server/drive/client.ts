@@ -6,7 +6,7 @@ import {
   getServiceAccountCredentials,
   type DriveAuthMode,
   type ServiceAccountCredentials,
-} from '../config';
+} from '../config.ts';
 
 export { getDriveAuthMode, type DriveAuthMode };
 

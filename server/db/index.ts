@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
-import { config } from '../config';
-import { runMigrations } from './migrations';
+import { config } from '../config.ts';
+import { runMigrations } from './migrations.ts';
 
 export const DATA_DIR = config.dataDir;
 export const THUMB_CACHE_DIR = path.join(DATA_DIR, 'cache', 'thumbs');

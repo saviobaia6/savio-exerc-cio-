@@ -5,11 +5,11 @@ import { promisify } from 'util';
 import { Readable } from 'stream';
 import { Router, type Request, type Response } from 'express';
 import sharp from 'sharp';
-import { config } from '../config';
-import { db, THUMB_CACHE_DIR, MEDIA_CACHE_DIR } from '../db';
-import { setAppMeta } from '../db/backup';
-import { openMedia, getDriveFileThumbnailLink, fetchDriveThumbnail, getDriveAuthMode } from '../drive/client';
-import { requireMediaAuth } from '../middleware/auth';
+import { config } from '../config.ts';
+import { db, THUMB_CACHE_DIR, MEDIA_CACHE_DIR } from '../db/index.ts';
+import { setAppMeta } from '../db/backup.ts';
+import { openMedia, getDriveFileThumbnailLink, fetchDriveThumbnail, getDriveAuthMode } from '../drive/client.ts';
+import { requireMediaAuth } from '../middleware/auth.ts';
 
 const execFileAsync = promisify(execFile);
 

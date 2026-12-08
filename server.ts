@@ -7,33 +7,33 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import { z } from 'zod';
-import { config } from './server/config';
-import { db } from './server/db';
+import { config } from './server/config.ts';
+import { db } from './server/db/index.ts';
 import {
   BackupPayloadSchema,
   buildBackupPayload,
   getAppMeta,
   restoreBackupPayload,
   writeAutoBackup,
-} from './server/db/backup';
+} from './server/db/backup.ts';
 import {
   checkFolderAccess,
   extractFolderId,
   getDriveStatus,
   getMediaMode,
   getServiceAccountInfo,
-} from './server/drive/client';
-import { startSync, type SourceRecord } from './server/drive/sync';
-import { mediaRouter } from './server/routes/media';
-import { createV2Router } from './server/routes/v2';
+} from './server/drive/client.ts';
+import { startSync, type SourceRecord } from './server/drive/sync.ts';
+import { mediaRouter } from './server/routes/media.ts';
+import { createV2Router } from './server/routes/v2.ts';
 import {
   createRequireUser,
   requireAdmin,
   signMediaParams,
   type AuthenticatedRequest,
-} from './server/middleware/auth';
-import { createRateLimiter } from './server/middleware/rateLimit';
-import { processIdentificationBatch, smartSearchExercises } from './server/ai/classifier';
+} from './server/middleware/auth.ts';
+import { createRateLimiter } from './server/middleware/rateLimit.ts';
+import { processIdentificationBatch, smartSearchExercises } from './server/ai/classifier.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

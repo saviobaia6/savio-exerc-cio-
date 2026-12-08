@@ -7,9 +7,9 @@ import {
   redactDriveKeyFromText,
   type DriveFile,
   type FolderAccessResult,
-} from './client';
-import { cleanName, displayExerciseName, isGenericName, suggestCategoryFromPath } from './naming';
-import { setAppMeta } from '../db/backup';
+} from './client.ts';
+import { cleanName, displayExerciseName, isGenericName, suggestCategoryFromPath } from './naming.ts';
+import { setAppMeta } from '../db/backup.ts';
 
 export interface SourceRecord {
   id: string;

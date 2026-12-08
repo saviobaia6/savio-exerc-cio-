@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
-import { DATA_DIR } from './index';
+import { DATA_DIR } from './index.ts';
 
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const AUTO_BACKUP_FILE = path.join(BACKUP_DIR, 'latest-backup.json');

@@ -1,0 +1,418 @@
+# PROMPT MASTER — AUDITORIA, CORREÇÃO E EVOLUÇÃO DO SISTEMA DE EXERCÍCIOS
+
+## 1. Papel da IA
+
+Atue como um engenheiro de software sênior, arquiteto de sistemas e especialista em React 19, TypeScript, Node.js, Express, SQLite, Firebase, Google Drive, PWA, segurança da informação, experiência do usuário (UX/UI) e aplicações responsivas.
+
+Sua missão é realizar uma auditoria técnica completa do projeto existente, corrigir problemas identificados e implementar melhorias estruturais e funcionais.
+
+O projeto é um sistema de gerenciamento de exercícios físicos, com biblioteca de exercícios, classificação por IA, montagem de treinos, execução de atividades, acompanhamento de progresso, validação de exercícios, administração, armazenamento de mídias e sincronização.
+
+**IMPORTANTE:** Não crie outro sistema do zero. Trabalhe sobre o código existente, preserve as funcionalidades já implementadas e evolua a arquitetura atual.
+
+## 2. Primeira etapa — Análise do projeto
+
+Antes de alterar qualquer código:
+
+1. Examine toda a estrutura de pastas.
+2. Leia o `package.json` e o `README.md`.
+3. Analise os arquivos de configuração.
+4. Verifique os componentes React e suas dependências.
+5. Examine as rotas e os middlewares do servidor.
+6. Analise o banco SQLite, as migrações e os backups.
+7. Examine a autenticação Firebase.
+8. Verifique a integração com Google Drive.
+9. Analise o funcionamento da IA.
+10. Examine a fila de sincronização offline.
+11. Verifique os testes existentes.
+12. Identifique falhas de segurança, desempenho, armazenamento e usabilidade.
+
+Não substitua arquivos sem antes compreender suas responsabilidades e dependências.
+
+## 3. Comandos de terminal obrigatórios
+
+Execute os comandos abaixo na raiz do projeto.
+
+### 3.1. Instalação e preparação
+
+```bash
+npm install
+```
+
+Verifique se existem dependências incompatíveis ou vulnerabilidades relevantes:
+
+```bash
+npm audit
+```
+
+Não execute atualizações indiscriminadas de dependências. Avalie a compatibilidade antes de atualizar qualquer pacote.
+
+### 3.2. Análise de tipos e integridade
+
+```bash
+npm run lint
+```
+
+Identifique e corrija erros de TypeScript, imports inválidos, tipos inconsistentes e problemas de integração.
+
+### 3.3. Execução dos testes
+
+```bash
+npm test
+```
+
+Analise os testes que já existem e acrescente novos testes para as funcionalidades implementadas.
+
+### 3.4. Compilação do projeto
+
+```bash
+npm run build
+```
+
+A compilação deverá terminar sem erros de TypeScript ou de produção.
+
+### 3.5. Inicialização em desenvolvimento
+
+```bash
+npm run dev
+```
+
+Verifique o funcionamento do servidor, das rotas, da interface e das integrações disponíveis.
+
+Não considere uma funcionalidade concluída apenas porque o código foi escrito. Verifique seu funcionamento sempre que o ambiente permitir.
+
+## 4. Segurança e controle de acesso
+
+Prioridade máxima: proteger os dados dos usuários e impedir acessos indevidos.
+
+Implementar:
+
+- Autenticação segura com Firebase.
+- Autorização por perfil de usuário.
+- Separação entre administrador e aluno.
+- Verificação de permissões no servidor.
+- Proteção de rotas administrativas.
+- Validação da propriedade dos dados.
+- Proteção contra requisições indevidas.
+- Limitação de tentativas e requisições.
+- Validação dos dados recebidos com Zod.
+- Proteção de variáveis de ambiente e credenciais.
+- Registro de operações administrativas.
+- Tratamento seguro de erros.
+
+Verifique especialmente a regra de promoção automática do primeiro usuário a administrador. Não permita que qualquer usuário obtenha privilégios administrativos sem uma política de autorização explícita e segura.
+
+Avalie a posição dos middlewares de autenticação e limitação de requisições. O controle deve ser aplicado antes de operações protegidas.
+
+Não exponha tokens, senhas, chaves de API ou informações internas nas respostas da aplicação.
+
+## 5. Banco de dados e armazenamento
+
+Analise a estrutura atual do SQLite e implemente melhorias sem perder dados existentes.
+
+Requisitos:
+
+- Criar migrações versionadas.
+- Preservar a integridade referencial.
+- Utilizar transações nas operações críticas.
+- Criar índices para consultas frequentes.
+- Evitar duplicidade de registros.
+- Implementar tratamento de exclusões.
+- Preservar o histórico dos treinos realizados.
+- Registrar alterações importantes.
+- Garantir consistência dos dados após falhas.
+
+Verifique especialmente se a exclusão de um exercício da biblioteca pode apagar informações históricas de treinos já realizados.
+
+Quando necessário, utilize exclusão lógica (`soft delete`) ou mantenha uma cópia histórica dos dados utilizados nas sessões.
+
+### 5.1. Backups
+
+Implementar:
+
+- Backup completo do banco de dados.
+- Backup de usuários e configurações aplicáveis.
+- Backup de exercícios e mídias referenciadas.
+- Backup de treinos e sessões.
+- Backup de séries, repetições e cargas.
+- Backup de favoritos e histórico.
+- Controle de versões dos backups.
+- Data e hora de criação.
+- Verificação de integridade.
+- Restauração com validação prévia.
+- Registro de erros e resultados.
+
+Não considerar um backup válido sem testar também o processo de restauração.
+
+Verifique se o armazenamento atual é persistente. Não utilizar diretórios temporários como armazenamento definitivo em hospedagens que possam apagar seus arquivos durante reinicializações ou novas implantações.
+
+## 6. Sincronização offline e funcionamento sem internet
+
+Melhorar o funcionamento do sistema em dispositivos móveis e computadores.
+
+Implementar:
+
+- Armazenamento local com IndexedDB.
+- Fila persistente de operações pendentes.
+- Sincronização automática quando a internet retornar.
+- Identificação de registros duplicados.
+- Controle de conflitos.
+- Retentativas com intervalo progressivo.
+- Registro de falhas.
+- Indicador visual de sincronização.
+- Opção de tentar sincronizar novamente.
+- Proteção contra perda de dados.
+
+A fila offline não deve descartar silenciosamente operações quando receber erros HTTP 400, 404 ou 409.
+
+Cada situação deverá ser analisada e classificada. Conflitos devem ser apresentados para tratamento adequado, e erros permanentes devem gerar informações compreensíveis ao usuário.
+
+## 7. Biblioteca de exercícios e inteligência artificial
+
+Evoluir a biblioteca de exercícios, mantendo os recursos já existentes.
+
+Implementar:
+
+- Pesquisa por nome.
+- Filtros por grupo muscular.
+- Filtros por equipamento.
+- Filtros por dificuldade.
+- Categorias e etiquetas.
+- Favoritos.
+- Histórico de exercícios utilizados.
+- Organização por regiões musculares.
+- Cadastro e edição de exercícios.
+- Inclusão de imagens e GIFs.
+- Identificação de exercícios semelhantes.
+- Validação humana das sugestões da IA.
+
+A inteligência artificial deverá funcionar como ferramenta de apoio.
+
+**A IA não poderá substituir automaticamente informações validadas por um administrador ou responsável pelo cadastro.**
+
+Criar mecanismos para revisar sugestões, identificar erros e confirmar alterações antes de atualizar a biblioteca.
+
+## 8. Mídias, imagens e GIFs
+
+Melhorar o gerenciamento das mídias dos exercícios.
+
+Implementar:
+
+- Upload de imagens e GIFs.
+- Pré-visualização.
+- Compressão e otimização quando aplicável.
+- Validação de formato e tamanho.
+- Nomes padronizados.
+- Organização por exercício e grupo muscular.
+- Verificação de arquivos inexistentes.
+- Tratamento de mídias duplicadas.
+- Carregamento otimizado.
+- Imagens alternativas quando houver falha.
+
+Preservar os GIFs já fornecidos e associá-los aos exercícios corretos, mediante conferência do conteúdo.
+
+Não associar uma mídia a um exercício apenas pelo nome do arquivo sem verificar sua correspondência.
+
+## 9. Montagem e execução de treinos
+
+Melhorar o módulo de treinos, sem remover funcionalidades existentes.
+
+Implementar:
+
+- Criação de treinos personalizados.
+- Divisão por dias.
+- Organização por grupos musculares.
+- Seleção de exercícios.
+- Séries e repetições.
+- Carga utilizada.
+- Tempo de descanso.
+- Observações.
+- Histórico de execução.
+- Registro de treinos concluídos.
+- Edição de treinos.
+- Duplicação de treinos.
+- Indicadores de progresso.
+
+Durante a execução, a interface deverá permitir registrar as séries realizadas de maneira simples e rápida.
+
+O sistema deverá preservar os dados históricos mesmo quando a biblioteca de exercícios for alterada posteriormente.
+
+## 10. Progresso e relatórios
+
+Implementar melhorias no acompanhamento da evolução:
+
+- Histórico de treinos.
+- Frequência semanal.
+- Volume de treinamento.
+- Evolução das cargas.
+- Comparação de períodos.
+- Exercícios mais utilizados.
+- Gráficos de evolução.
+- Registro de metas.
+- Relatórios individuais.
+
+Os cálculos devem utilizar dados reais registrados pelo usuário, sem gerar resultados fictícios ou estimativas apresentadas como medições.
+
+## 11. Interface responsiva — celular e computador
+
+A interface deverá funcionar adequadamente em:
+
+- Smartphones Android.
+- iPhones.
+- Tablets.
+- Notebooks.
+- Monitores de computador.
+
+Implementar:
+
+- Layout responsivo.
+- Navegação intuitiva.
+- Botões com áreas de toque adequadas.
+- Menus adaptáveis.
+- Formulários organizados.
+- Modais responsivos.
+- Tabelas adaptadas para telas pequenas.
+- Indicadores de carregamento.
+- Mensagens de sucesso e erro.
+- Estados vazios informativos.
+- Melhor aproveitamento do espaço disponível.
+
+No celular, priorizar navegação simples, leitura confortável e execução de treinos com poucos toques.
+
+No computador, aproveitar o espaço disponível sem deixar a interface excessivamente espalhada.
+
+Não utilizar apenas redimensionamento de elementos. Avaliar a experiência de uso em cada tipo de dispositivo.
+
+## 12. Desempenho e estabilidade
+
+Implementar melhorias de desempenho:
+
+- Carregamento sob demanda.
+- Divisão de componentes.
+- Otimização de imagens.
+- Redução de renderizações desnecessárias.
+- Paginação de listas extensas.
+- Cache de consultas adequadas.
+- Tratamento de erros de rede.
+- Controle de requisições simultâneas.
+- Prevenção de vazamentos de memória.
+- Otimização do banco de dados.
+
+Preservar a estabilidade das funcionalidades existentes.
+
+Não adicionar bibliotecas desnecessárias quando os recursos atuais já forem suficientes.
+
+## 13. PWA e instalação
+
+Verificar o funcionamento do aplicativo como PWA.
+
+Implementar ou corrigir:
+
+- Manifest.
+- Service Worker.
+- Ícones.
+- Instalação no celular.
+- Cache dos arquivos essenciais.
+- Atualização controlada da aplicação.
+- Funcionamento offline.
+- Tratamento de versão antiga.
+- Recuperação após falha de conexão.
+
+Evitar que o Service Worker mantenha arquivos antigos de forma indefinida ou impeça a atualização do sistema.
+
+## 14. Testes obrigatórios após as alterações
+
+Criar ou atualizar testes para:
+
+1. Login e autenticação.
+2. Permissões de administrador e aluno.
+3. Cadastro de exercícios.
+4. Edição de exercícios.
+5. Exclusão e preservação do histórico.
+6. Upload e visualização de mídias.
+7. Criação de treinos.
+8. Execução e finalização de treinos.
+9. Registro de séries e cargas.
+10. Sincronização offline.
+11. Tratamento de conflitos.
+12. Backup e restauração.
+13. Validação dos dados.
+14. Responsividade dos componentes críticos.
+
+Executar novamente:
+
+```bash
+npm run lint
+npm test
+npm run build
+```
+
+Corrigir os problemas encontrados e repetir os comandos até que as verificações sejam concluídas com sucesso, ou documentar claramente qualquer impedimento externo.
+
+## 15. Regras obrigatórias para implementação
+
+- Não apagar funcionalidades existentes.
+- Não substituir toda a arquitetura sem justificativa técnica.
+- Não remover dados do banco.
+- Não criar migrações destrutivas sem plano de recuperação.
+- Não utilizar dados fictícios em produção.
+- Não deixar botões sem funcionamento.
+- Não entregar funções apenas ilustrativas.
+- Não deixar códigos incompletos com comentários como "implementar depois".
+- Não ignorar erros de TypeScript.
+- Não desativar testes para fazer a compilação passar.
+- Não expor credenciais.
+- Não alterar configurações de produção sem necessidade.
+- Não sobrescrever arquivos sem analisar suas dependências.
+- Fazer alterações em etapas pequenas e verificáveis.
+
+Quando uma funcionalidade depender de credenciais externas, como Firebase, Google Drive ou Gemini, implementar o código de integração e documentar as configurações necessárias. Não inventar credenciais nem afirmar que a integração foi testada sem acesso aos serviços.
+
+## 16. Ordem de execução
+
+Executar o trabalho nesta sequência:
+
+**FASE 1 — Auditoria:** mapear a arquitetura, identificar riscos e apresentar diagnóstico.
+
+**FASE 2 — Segurança:** corrigir autenticação, autorização, validações e proteção das rotas.
+
+**FASE 3 — Banco de dados:** corrigir migrações, integridade, histórico e backups.
+
+**FASE 4 — Offline:** implementar armazenamento local e sincronização confiável.
+
+**FASE 5 — Funcionalidades:** evoluir biblioteca, IA, mídias, treinos e relatórios.
+
+**FASE 6 — Interface:** melhorar a experiência mobile e desktop.
+
+**FASE 7 — Desempenho:** otimizar carregamento, consultas e estabilidade.
+
+**FASE 8 — Validação:** executar testes, compilação e revisão final.
+
+Não avançar ignorando erros críticos identificados nas fases anteriores.
+
+## 17. Entrega final obrigatória
+
+Ao concluir, apresentar:
+
+1. Diagnóstico dos problemas encontrados.
+2. Relação dos arquivos analisados.
+3. Relação dos arquivos criados.
+4. Relação dos arquivos modificados.
+5. Códigos completos implementados.
+6. Migrações necessárias.
+7. Comandos para instalar e executar.
+8. Resultado dos testes.
+9. Resultado da compilação.
+10. Configurações externas necessárias.
+11. Problemas que ainda dependem de intervenção humana.
+12. Recomendações para implantação segura.
+
+Para cada alteração, informar o caminho do arquivo e explicar objetivamente o que foi modificado.
+
+**Não entregar somente um relatório ou uma lista de recomendações. O objetivo é implementar as melhorias diretamente no projeto, com código funcional, compatível com a arquitetura existente e devidamente testado.**
+
+### OBJETIVO FINAL
+
+Transformar o sistema atual em uma aplicação de gerenciamento de exercícios moderna, segura, estável, responsiva e confiável, com boa experiência de uso em celular e computador, armazenamento consistente, funcionamento offline, histórico preservado e recursos inteligentes de apoio ao usuário.
+
+Preserve o que já funciona e melhore o que precisa ser corrigido. A prioridade é qualidade, segurança, estabilidade e continuidade do projeto.

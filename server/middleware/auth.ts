@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import type { Request, Response, NextFunction } from 'express';
-import { config, secrets } from '../config';
+import { config, secrets } from '../config.ts';
 
 if (!getApps().length) {
   initializeApp({ projectId: config.firebaseProjectId });

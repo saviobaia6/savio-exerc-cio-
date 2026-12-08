@@ -3,11 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
 import { GoogleGenAI, Type } from '@google/genai';
-import { config, getDriveAuthMode, getGeminiApiKey } from '../config';
-import { THUMB_CACHE_DIR } from '../db';
-import { setAppMeta } from '../db/backup';
-import { getDriveFileThumbnailLink, fetchDriveThumbnail } from '../drive/client';
-import { cleanName, isGenericName, needsImage, suggestCategoryFromPath } from '../drive/naming';
+import { config, getDriveAuthMode, getGeminiApiKey } from '../config.ts';
+import { THUMB_CACHE_DIR } from '../db/index.ts';
+import { setAppMeta } from '../db/backup.ts';
+import { getDriveFileThumbnailLink, fetchDriveThumbnail } from '../drive/client.ts';
+import { cleanName, isGenericName, needsImage, suggestCategoryFromPath } from '../drive/naming.ts';
 
 const EXERCISE_SCHEMA = {
   type: Type.OBJECT,

@@ -1,0 +1,427 @@
+# COMPLEMENTO DO PROMPT — COMANDOS E CÓDIGOS PARA CORREÇÃO DO SISTEMA
+
+## 1. Regra principal
+
+Não quero somente recomendações técnicas. Quero que você execute as correções diretamente no projeto.
+
+Para cada problema identificado:
+
+1. Informe o arquivo que contém o problema.
+2. Apresente o código atual que precisa ser corrigido.
+3. Apresente o código novo e completo.
+4. Aplique a alteração no arquivo original.
+5. Verifique os imports e as dependências.
+6. Execute os testes necessários.
+7. Apresente o resultado da correção.
+
+Não utilize pseudocódigo como substituto de implementação.
+
+## 2. Comandos para localizar os pontos que precisam de correção
+
+Execute na raiz do projeto:
+
+```bash
+# Localizar regras de autenticação e autorização
+grep -R -n "ensureUserRecord\|requireAdmin\|createRequireUser" server
+
+# Localizar configurações de armazenamento
+grep -R -n "DATA_DIR\|/tmp/data\|resolveWritableDataDir" server
+
+# Localizar regras de backup
+grep -R -n "BackupPayloadSchema\|buildBackupPayload\|restoreBackupPayload" server
+
+# Localizar controle de requisições
+grep -R -n "createRateLimiter\|rateLimit" server
+
+# Localizar exclusões em cascata
+grep -R -n "ON DELETE CASCADE" server/db
+
+# Localizar limites de requisições HTTP
+grep -R -n "express.json\|express.urlencoded" server.ts
+```
+
+## 3. Correção 1 — Segurança na criação de administradores
+
+**Arquivo:** `server/middleware/auth.ts`
+
+Problema encontrado: a implementação atual promove automaticamente o primeiro usuário cadastrado a administrador quando não existe nenhum administrador no banco.
+
+Código atual:
+
+```typescript
+resolvedRole = isListedAdmin || adminCount === 0
+  ? 'admin'
+  : 'student';
+```
+
+Corrigir para:
+
+```typescript
+resolvedRole = isListedAdmin ? 'admin' : 'student';
+```
+
+Ajustar também a lógica de cadastro e atualização para que:
+
+- Novos usuários sejam alunos por padrão.
+- Somente e-mails previamente autorizados possam receber perfil administrativo no processo de cadastro.
+- A promoção administrativa posterior seja feita por operação protegida.
+- Nenhum usuário possa alterar seu próprio perfil enviando dados pelo navegador.
+- A autorização seja conferida no servidor em todas as rotas administrativas.
+
+O administrador inicial deverá ser configurado explicitamente pela variável:
+
+```env
+ADMIN_EMAILS=administrador@seudominio.com
+```
+
+Não utilize um endereço fictício como credencial real. Documente como configurar o endereço autorizado no ambiente de implantação.
+
+## 4. Correção 2 — Persistência do banco de dados
+
+**Arquivo:** `server/config.ts`
+
+Problema encontrado: o diretório `/tmp/data` aparece como alternativa antes do diretório permanente do projeto. Em determinados ambientes de hospedagem, esse diretório pode ser temporário.
+
+Substitua a estratégia de seleção de diretório por uma implementação que priorize o diretório persistente configurado:
+
+```typescript
+function resolveWritableDataDir(): string {
+  const configuredDir = process.env.DATA_DIR?.trim();
+
+  if (currentNodeEnv === 'production' && !configuredDir) {
+    throw new Error(
+      'DATA_DIR deve apontar para um volume persistente em produção.'
+    );
+  }
+
+  const candidates = [
+    configuredDir,
+    path.resolve(process.cwd(), 'data'),
+  ].filter((dir): dir is string => Boolean(dir));
+
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(path.join(dir, 'cache'), { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {
+      // Tentar o próximo diretório disponível.
+    }
+  }
+
+  throw new Error(
+    'Não foi possível localizar um diretório persistente gravável.'
+  );
+}
+```
+
+Configuração de exemplo:
+
+```env
+DATA_DIR=/caminho/do/volume/persistente
+```
+
+Ajuste o caminho conforme o serviço de hospedagem utilizado.
+
+Não migrar ou apagar o banco existente automaticamente. Criar procedimento de cópia, verificação e recuperação antes de qualquer mudança.
+
+## 5. Correção 3 — Backups completos
+
+**Arquivo:** `server/db/backup.ts`
+
+Problema a corrigir: o backup atual contempla fontes, alterações de exercícios e treinos, mas precisa ser verificado quanto à preservação integral das sessões realizadas e dos registros de séries.
+
+Analise as tabelas existentes:
+
+- `users`
+- `workouts`
+- `workout_exercises`
+- `workout_sessions`
+- `workout_session_exercises`
+- `workout_session_sets`
+- `user_favorites`
+- `user_recent_exercises`
+- `sources`
+- `exercises`
+- `app_meta`
+
+Depois, amplie:
+
+```typescript
+BackupPayloadSchema
+```
+
+```typescript
+buildBackupPayload()
+```
+
+```typescript
+restoreBackupPayload()
+```
+
+O backup deverá contemplar todos os dados necessários para reconstruir o sistema, preservando os identificadores originais e os relacionamentos entre registros.
+
+Implementar exportação e restauração transacionais.
+
+Criar testes que comprovem:
+
+1. Exportação de um treino.
+2. Exportação de uma sessão realizada.
+3. Exportação das séries e cargas.
+4. Restauração dos registros.
+5. Preservação dos identificadores.
+6. Integridade das relações entre tabelas.
+7. Recuperação após uma falha simulada.
+
+Não inventar campos. Consultar primeiro as definições reais das tabelas e gerar o esquema de backup compatível com elas.
+
+## 6. Correção 4 — Preservação do histórico de exercícios
+
+**Arquivo:** `server/db/migrations.ts`
+
+Problema encontrado: a tabela `workout_session_exercises` possui uma referência com:
+
+```sql
+FOREIGN KEY (exercise_id)
+REFERENCES exercises(id)
+ON DELETE CASCADE
+```
+
+Isso pode apagar registros históricos de sessões quando um exercício do catálogo for excluído.
+
+Implementar uma solução que preserve o histórico.
+
+Avaliar a substituição por:
+
+```sql
+FOREIGN KEY (exercise_id)
+REFERENCES exercises(id)
+ON DELETE RESTRICT
+```
+
+Entretanto, não executar apenas essa substituição em uma tabela já existente: SQLite exige procedimento de reconstrução da tabela para alterar determinadas restrições.
+
+Implementar uma migração versionada que:
+
+1. Faça backup prévio.
+2. Crie a nova estrutura.
+3. Copie os registros existentes.
+4. Preserve os identificadores.
+5. Preserve os relacionamentos.
+6. Valide a integridade referencial.
+7. Finalize a migração em transação.
+
+Avaliar também a exclusão lógica de exercícios, para que o catálogo possa ocultar itens sem apagar o histórico.
+
+## 7. Correção 5 — Controle de requisições
+
+**Arquivo:** `server/middleware/rateLimit.ts`
+
+Problema encontrado: o limitador atual utiliza `Map` em memória. Esse mecanismo não compartilha contadores entre diferentes instâncias do servidor.
+
+Implementar uma solução compatível com a infraestrutura disponível.
+
+Exigir:
+
+- Limites por usuário autenticado.
+- Limites por IP para requisições não autenticadas.
+- Limites específicos para operações de IA.
+- Limites específicos para sincronização.
+- Limpeza de registros expirados.
+- Resposta HTTP 429.
+- Cabeçalho `Retry-After`.
+- Persistência ou compartilhamento dos limites quando houver múltiplas instâncias.
+
+Se utilizar Redis ou outro serviço externo, manter uma alternativa documentada para desenvolvimento local e não inventar uma integração que não esteja configurada.
+
+Verificar também a posição dos middlewares em `server.ts`, garantindo que a identificação do usuário aconteça antes do rate limit baseado em UID.
+
+## 8. Correção 6 — Limites de envio de dados
+
+**Arquivo:** `server.ts`
+
+Implementação atual:
+
+```typescript
+app.use(express.json({ limit: '2mb' }));
+```
+
+Avaliar a necessidade de limites diferentes para cada tipo de operação.
+
+Implementar:
+
+- Limite de JSON adequado às operações comuns.
+- Validação de arquivos enviados.
+- Limites de tamanho de upload.
+- Bloqueio de formatos não permitidos.
+- Tratamento de erros de payload muito grande.
+- Proteção contra envio de arquivos maliciosos.
+
+Não aumentar indiscriminadamente o limite global de JSON para permitir o envio de imagens. Utilizar upload específico para arquivos.
+
+## 9. Correção 7 — Sincronização offline
+
+**Arquivo:** `src/offline/syncQueue.ts`
+
+Auditar a fila de sincronização.
+
+Implementar:
+
+```typescript
+type SyncStatus =
+  | 'pending'
+  | 'processing'
+  | 'synced'
+  | 'conflict'
+  | 'failed';
+```
+
+Cada operação deverá possuir:
+
+- Identificador único.
+- Tipo da operação.
+- Dados necessários.
+- Data de criação.
+- Número de tentativas.
+- Status.
+- Mensagem de erro, quando aplicável.
+
+Criar tratamento específico para:
+
+```typescript
+if (response.status === 409) {
+  // Preservar a operação e registrar conflito.
+}
+
+if (response.status === 401) {
+  // Solicitar nova autenticação.
+}
+
+if (response.status === 429) {
+  // Respeitar Retry-After e tentar novamente.
+}
+
+if (response.status >= 500) {
+  // Preservar a operação para nova tentativa.
+}
+```
+
+Os erros 400 e 404 também devem ser classificados conforme a operação e a resposta do servidor. Não descartar registros sem informar o usuário.
+
+Utilizar IndexedDB para persistir a fila quando a aplicação for fechada ou o dispositivo for reiniciado.
+
+## 10. Correção 8 — Validação das entradas
+
+Utilizar Zod nas rotas que recebem dados externos.
+
+Exemplo de implementação:
+
+```typescript
+import { z } from 'zod';
+
+const CreateWorkoutSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(1000).optional(),
+  exercises: z.array(
+    z.object({
+      exerciseId: z.string().min(1),
+      sets: z.number().int().min(1).max(30),
+      reps: z.string().trim().min(1).max(30),
+      restSeconds: z.number().int().min(0).max(3600),
+    })
+  ).max(100),
+});
+```
+
+Aplicar validação na rota:
+
+```typescript
+const parsed = CreateWorkoutSchema.safeParse(req.body);
+
+if (!parsed.success) {
+  return res.status(400).json({
+    error: 'Dados inválidos.',
+    details: parsed.error.flatten(),
+  });
+}
+
+const data = parsed.data;
+```
+
+Esse exemplo deverá ser adaptado aos tipos e campos reais utilizados no projeto.
+
+Além da validação de formato, conferir se os exercícios pertencem ao usuário ou estão disponíveis no catálogo, conforme as regras de negócio.
+
+## 11. Correção 9 — Testes automatizados
+
+Criar testes para cada correção.
+
+Exemplo de teste de autorização:
+
+```typescript
+import { describe, expect, it } from 'vitest';
+
+describe('Regras de autorização', () => {
+  it('não deve promover automaticamente o primeiro usuário a administrador', () => {
+    // Preparar banco vazio.
+    // Criar usuário sem e-mail autorizado.
+    // Verificar se o perfil retornado é student.
+  });
+
+  it('deve permitir administrador autorizado', () => {
+    // Configurar e-mail autorizado.
+    // Criar usuário correspondente.
+    // Verificar se o perfil retornado é admin.
+  });
+});
+```
+
+Completar os testes com banco temporário e dados isolados. Não deixar testes com comentários no lugar de implementações executáveis.
+
+## 12. Comandos para aplicar e conferir as correções
+
+Antes de modificar:
+
+```bash
+git status
+git diff
+```
+
+Após cada etapa:
+
+```bash
+npm run lint
+npm test
+npm run build
+```
+
+Verificar as alterações:
+
+```bash
+git diff --check
+git diff
+```
+
+Se houver falhas, corrigir antes de considerar a etapa concluída.
+
+## 13. Entrega obrigatória do código
+
+Para cada correção, apresentar neste formato:
+
+**Problema:** descrição objetiva.
+
+**Arquivo:** caminho completo.
+
+**Código anterior:** trecho que será substituído.
+
+**Código corrigido:** implementação completa.
+
+**Comando de aplicação:** comando ou alteração necessária para aplicar a correção.
+
+**Teste:** comando e resultado da validação.
+
+**Risco residual:** informar se existe alguma dependência externa ou pendência.
+
+Não responder apenas com orientações como "melhorar segurança", "implementar backup" ou "corrigir sincronização".
+
+Quero as alterações efetivamente realizadas nos arquivos do projeto, com código completo e compatível com a versão atual da aplicação.
