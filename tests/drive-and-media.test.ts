@@ -4,16 +4,28 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { buildBackupPayload, restoreBackupPayload } from '../server/db/backup';
 import { runMigrations } from '../server/db/migrations';
+import { getDriveApiKey } from '../server/config';
 import {
   checkFolderAccess,
   driveGet,
   extractFolderId,
   FOLDER_MIME,
   getDriveAuthMode,
+  getDriveClient,
+  getDriveStatus,
+  listFilesInFolderRecursive,
   redactDriveKeyFromText,
+  SHORTCUT_MIME,
   type DriveFile,
 } from '../server/drive/client';
 import { runSync, type SourceRecord } from '../server/drive/sync';
+import {
+  cleanName,
+  displayExerciseName,
+  isGenericName,
+  needsImage,
+  suggestCategoryFromPath,
+} from '../server/drive/naming';
 import { createMediaStreamHandler } from '../server/routes/media';
 import { selectSmartSearchCandidates, smartSearchExercises } from '../server/ai/classifier';
 
@@ -301,6 +313,7 @@ describe('createMediaStreamHandler (proxy com suporte a Range e cota)', () => {
     expect(res.statusCode).toBe(206);
     expect(res.headersMap['content-range']).toBe('bytes 0-8/100');
     expect(res.headersMap['accept-ranges']).toBe('bytes');
+    expect(res.headersMap['content-disposition']).toBe('inline');
     expect(res.bodyText()).toBe('bytes-0-9');
   });
 
@@ -505,4 +518,356 @@ describe('smartSearchExercises (pré-filtro SQL e limite de 100 candidatos)', ()
     expect(capturedPrompt).not.toContain('ex-149');
   });
 });
+
+describe('naming.ts (nomes genéricos vs descritivos, limpeza e subpasta)', () => {
+  it('identifica nomes genéricos de MP4 e preserva nomes descritivos de GIF', () => {
+    expect(isGenericName('Treinos  (528).mp4')).toBe(true);
+    expect(isGenericName('Treino_12.mp4')).toBe(true);
+    expect(isGenericName('1234.mp4')).toBe(true);
+    expect(isGenericName('Cadeira flexora (1).gif')).toBe(false);
+    expect(isGenericName('cross-body-hammer-curl (1).gif')).toBe(false);
+  });
+
+  it('limpa sufixo (1), hifens e extensão para exibição e classificação', () => {
+    expect(cleanName('cross-body-hammer-curl (1).gif')).toBe('cross body hammer curl');
+    expect(displayExerciseName('cross-body-hammer-curl (1).gif')).toBe('Cross body hammer curl');
+    expect(displayExerciseName('Treinos  (528).mp4')).toBe('Treinos (528)');
+  });
+
+  it('needsImage no modo auto envia quadro apenas para nomes genéricos', () => {
+    expect(needsImage('Treinos  (528).mp4', 'auto')).toBe(true);
+    expect(needsImage('Cadeira flexora (1).gif', 'auto')).toBe(false);
+    expect(needsImage('Cadeira flexora (1).gif', 'true')).toBe(true);
+    expect(needsImage('Treinos  (528).mp4', 'false')).toBe(false);
+  });
+
+  it('sugere categoria inicial a partir do caminho da subpasta', () => {
+    expect(suggestCategoryFromPath('Treinos/Peito/Supino')).toBe('Peitoral');
+    expect(suggestCategoryFromPath('Pernas/Posteriores')).toBe('Posteriores de coxa');
+    expect(suggestCategoryFromPath('Bíceps')).toBe('Bíceps');
+    expect(suggestCategoryFromPath('Pasta Aleatoria')).toBeNull();
+  });
+});
+
+describe('runSync (duplicatas, original_filename e categoria da subpasta)', () => {
+  it('grava original_filename, sugere categoria e marca duplicatas sem confundir Treinos (1)/(2)', async () => {
+    const { db, source } = createTestDb();
+    const files: Array<DriveFile & { path: string }> = [
+      {
+        id: 'gif-1',
+        name: 'Cadeira flexora.gif',
+        mimeType: 'image/gif',
+        md5Checksum: 'md5-gif-1',
+        modifiedTime: '2026-01-01T10:00:00.000Z',
+        path: 'Posteriores',
+      },
+      {
+        id: 'gif-2',
+        name: 'Cadeira flexora (1).gif',
+        mimeType: 'image/gif',
+        md5Checksum: 'md5-gif-2',
+        modifiedTime: '2026-01-01T10:01:00.000Z',
+        path: 'Posteriores',
+      },
+      {
+        id: 'mp4-1',
+        name: 'Treinos (1).mp4',
+        mimeType: 'video/mp4',
+        md5Checksum: 'md5-mp4-1',
+        modifiedTime: '2026-01-01T10:02:00.000Z',
+        path: 'Peito',
+      },
+      {
+        id: 'mp4-2',
+        name: 'Treinos (2).mp4',
+        mimeType: 'video/mp4',
+        md5Checksum: 'md5-mp4-2',
+        modifiedTime: '2026-01-01T10:03:00.000Z',
+        path: 'Peito',
+      },
+      {
+        id: 'mp4-3-dup',
+        name: 'Treinos (99).mp4',
+        mimeType: 'video/mp4',
+        md5Checksum: 'md5-mp4-1',
+        modifiedTime: '2026-01-01T10:04:00.000Z',
+        path: 'Peito',
+      },
+    ];
+
+    const runId = crypto.randomUUID();
+    db.prepare(`INSERT INTO sync_runs (id, source_id, status) VALUES (?, ?, 'executando')`).run(runId, source.id);
+    await runSync(db, source, runId, {
+      checkFolderAccess: async () => ({ status: 'Conectado', name: 'Raiz', shared: true, ownedByMe: false }),
+      walkMedia: () => mockWalk(files),
+    });
+
+    const gif1 = db.prepare(`SELECT id, name, category, original_filename, duplicate_of FROM exercises WHERE drive_file_id = 'gif-1'`).get() as {
+      id: string;
+      name: string;
+      category: string;
+      original_filename: string;
+      duplicate_of: string | null;
+    };
+    const gif2 = db.prepare(`SELECT name, duplicate_of FROM exercises WHERE drive_file_id = 'gif-2'`).get() as {
+      name: string;
+      duplicate_of: string | null;
+    };
+    const mp41 = db.prepare(`SELECT id, category, duplicate_of FROM exercises WHERE drive_file_id = 'mp4-1'`).get() as {
+      id: string;
+      category: string;
+      duplicate_of: string | null;
+    };
+    const mp42 = db.prepare(`SELECT duplicate_of FROM exercises WHERE drive_file_id = 'mp4-2'`).get() as {
+      duplicate_of: string | null;
+    };
+    const mp43 = db.prepare(`SELECT duplicate_of FROM exercises WHERE drive_file_id = 'mp4-3-dup'`).get() as {
+      duplicate_of: string | null;
+    };
+
+    expect(gif1.category).toBe('Posteriores de coxa');
+    expect(gif1.original_filename).toBe('Cadeira flexora.gif');
+    expect(gif1.duplicate_of).toBeNull();
+    expect(gif2.name).toBe('Cadeira flexora');
+    expect(gif2.duplicate_of).toBe(gif1.id);
+
+    expect(mp41.category).toBe('Peitoral');
+    expect(mp41.duplicate_of).toBeNull();
+    expect(mp42.duplicate_of).toBeNull();
+    expect(mp43.duplicate_of).toBe(mp41.id);
+  });
+});
+
+describe('getDriveClient, getDriveStatus e listFilesInFolderRecursive (paginação, atalhos e PDFs)', () => {
+  it('retorna unconfigured em getDriveStatus e erro claro em getDriveClient sem credenciais', () => {
+    const prevB64 = process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+    const prevKey = process.env.GOOGLE_API_KEY;
+    try {
+      delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+      delete process.env.GOOGLE_API_KEY;
+
+      const status = getDriveStatus();
+      expect(status.authenticated).toBe(false);
+      expect(status.method).toBe('unconfigured');
+      expect(() => getDriveClient()).toThrow(/GOOGLE_API_KEY|GOOGLE_SERVICE_ACCOUNT_JSON_B64/);
+    } finally {
+      if (prevB64 === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+      else process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64 = prevB64;
+      if (prevKey === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevKey;
+    }
+  });
+
+  it('percorre paginação, subpastas, atalhos e aceita imagem, vídeo e PDF preservando path', async () => {
+    const prevB64 = process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+    const prevKey = process.env.GOOGLE_API_KEY;
+    try {
+      process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64 = 'e30=';
+      process.env.GOOGLE_API_KEY = 'fake-api-key-for-test';
+
+      const status = getDriveStatus();
+      expect(status.authenticated).toBe(true);
+      expect(status.method).toBe('api_key');
+
+      const seenUrls: string[] = [];
+      const client = getDriveClient(async (input) => {
+        const url = String(input);
+        seenUrls.push(url);
+        const parsed = new URL(url);
+        const q = parsed.searchParams.get('q') || '';
+        const pageToken = parsed.searchParams.get('pageToken');
+
+        if (q.includes("'root-folder-123'") && !pageToken) {
+          return new Response(
+            JSON.stringify({
+              nextPageToken: 'page-2',
+              files: [
+                { id: 'sub-1', name: 'Peito', mimeType: FOLDER_MIME },
+                { id: 'doc-ignored', name: 'Notas.txt', mimeType: 'text/plain' },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        if (q.includes("'root-folder-123'") && pageToken === 'page-2') {
+          return new Response(
+            JSON.stringify({
+              files: [
+                {
+                  id: 'sc-1',
+                  name: 'Ficha Peito.pdf',
+                  mimeType: SHORTCUT_MIME,
+                  shortcutDetails: { targetId: 'pdf-target-1', targetMimeType: 'application/pdf' },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        if (q.includes("'sub-1'")) {
+          return new Response(
+            JSON.stringify({
+              files: [
+                { id: 'vid-1', name: 'Supino.mp4', mimeType: 'video/mp4' },
+                { id: 'img-1', name: 'Crucifixo.gif', mimeType: 'image/gif' },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      });
+
+      const foldersVisited: number[] = [];
+      const found: Array<{ id: string; mimeType: string; path: string }> = [];
+      for await (const item of listFilesInFolderRecursive(client, 'root-folder-123', '', (n) =>
+        foldersVisited.push(n)
+      )) {
+        found.push({ id: item.id, mimeType: item.mimeType, path: item.path });
+      }
+
+      expect(foldersVisited).toEqual([1, 2]);
+      expect(found).toEqual([
+        { id: 'pdf-target-1', mimeType: 'application/pdf', path: '' },
+        { id: 'vid-1', mimeType: 'video/mp4', path: 'Peito' },
+        { id: 'img-1', mimeType: 'image/gif', path: 'Peito' },
+      ]);
+      expect(seenUrls.every((u) => u.includes('supportsAllDrives=true') && u.includes('includeItemsFromAllDrives=true'))).toBe(true);
+    } finally {
+      if (prevB64 === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+      else process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64 = prevB64;
+      if (prevKey === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevKey;
+    }
+  });
+
+  it('grava media_type pdf e folders_read no runSync', async () => {
+    const { db, source } = createTestDb();
+    const runId = crypto.randomUUID();
+    db.prepare(`INSERT INTO sync_runs (id, source_id, status) VALUES (?, ?, 'executando')`).run(runId, source.id);
+
+    await runSync(db, source, runId, {
+      checkFolderAccess: async () => ({ status: 'Conectado', name: 'Raiz', shared: true, ownedByMe: false }),
+      walkMedia: async function* (_rootId, onFolderVisited) {
+        onFolderVisited?.(1, '');
+        onFolderVisited?.(2, 'Treinos');
+        yield {
+          id: 'pdf-1',
+          name: 'Guia de Treino.pdf',
+          mimeType: 'application/pdf',
+          md5Checksum: 'md5-pdf-1',
+          modifiedTime: '2026-01-01T10:00:00.000Z',
+          path: 'Treinos',
+        };
+      },
+    });
+
+    const ex = db.prepare(`SELECT media_type, drive_path FROM exercises WHERE drive_file_id = 'pdf-1'`).get() as {
+      media_type: string;
+      drive_path: string;
+    };
+    expect(ex.media_type).toBe('pdf');
+    expect(ex.drive_path).toBe('Treinos');
+
+    const run = db.prepare(`SELECT folders_read, total FROM sync_runs WHERE id = ?`).get(runId) as {
+      folders_read: number;
+      total: number;
+    };
+    expect(run.folders_read).toBe(2);
+    expect(run.total).toBe(1);
+  });
+
+  it('remove aspas acidentais de GOOGLE_API_KEY e detecta chave Gemini prefixo AQ.', async () => {
+    const prevB64 = process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+    const prevKey = process.env.GOOGLE_API_KEY;
+    try {
+      delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+      process.env.GOOGLE_API_KEY = '"AIzaQuotedTestKey123"';
+      expect(getDriveApiKey()).toBe('AIzaQuotedTestKey123');
+
+      process.env.GOOGLE_API_KEY = "'AQ.Ab8TestGeminiKey'";
+      expect(getDriveApiKey()).toBe('AQ.Ab8TestGeminiKey');
+
+      const status = getDriveStatus();
+      expect(status.authenticated).toBe(false);
+      expect(status.method).toBe('api_key');
+      expect(status.message).toContain("começa com 'AQ.'");
+      expect(status.message).toContain('AIza');
+
+      const access = await checkFolderAccess('1oYVSWQj4HO8hWCvMhZdMO-A2szQykQIX');
+      expect(access.status).toBe('Erro de acesso');
+      if (access.status !== 'Conectado') {
+        expect(access.httpStatus).toBe(401);
+        expect(access.message).toContain("começa com 'AQ.'");
+      }
+    } finally {
+      if (prevB64 === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64;
+      else process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64 = prevB64;
+      if (prevKey === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevKey;
+    }
+  });
+
+  it('interpreta erros JSON da Drive API (accessNotConfigured, referer, API_KEY_INVALID) sem vazar key=', async () => {
+    const folderId = '1oYVSWQj4HO8hWCvMhZdMO-A2szQykQIX';
+
+    const disabledRes = await checkFolderAccess(folderId, async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message: 'Google Drive API has not been used in project 277876471304 before or it is disabled.',
+            errors: [{ reason: 'accessNotConfigured', message: 'Google Drive API has not been used in project' }],
+          },
+        }),
+        { status: 403 }
+      )
+    );
+    expect(disabledRes.status).toBe('Sem permissão');
+    if (disabledRes.status !== 'Conectado') {
+      expect(disabledRes.message).toContain('Google Drive API não está ativada');
+    }
+
+    const refererRes = await checkFolderAccess(folderId, async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 403,
+            message: 'Requests from referer <empty> are blocked.',
+            errors: [{ reason: 'forbidden', message: 'Requests from referer <empty> are blocked.' }],
+          },
+        }),
+        { status: 403 }
+      )
+    );
+    expect(refererRes.status).toBe('Sem permissão');
+    if (refererRes.status !== 'Conectado') {
+      expect(refererRes.message).toContain('restrição por site (HTTP referer)');
+    }
+
+    const invalidKeyRes = await checkFolderAccess(folderId, async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 400,
+            message: 'API key not valid. Request url https://www.googleapis.com/drive/v3/files?key=AIzaSuperSecretKey',
+            status: 'INVALID_ARGUMENT',
+          },
+        }),
+        { status: 400 }
+      )
+    );
+    expect(invalidKeyRes.status).toBe('Erro de acesso');
+    if (invalidKeyRes.status !== 'Conectado') {
+      expect(invalidKeyRes.message).toContain('Chave de API inválida');
+      expect(invalidKeyRes.message).not.toContain('AIzaSuperSecretKey');
+    }
+  });
+});
+
+
+
 

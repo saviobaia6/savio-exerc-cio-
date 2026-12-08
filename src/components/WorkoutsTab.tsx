@@ -1,30 +1,50 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Dumbbell,
   Loader2,
+  Play,
   Plus,
   Search,
-  Timer,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Exercise, MediaMode, Workout, WorkoutExercise } from '../types';
+import type {
+  DriveAuthMode,
+  Exercise,
+  MediaMode,
+  Workout,
+  WorkoutExercise,
+  WorkoutSession,
+} from '../types';
 import { ExerciseMedia } from './ExerciseMedia';
 
 interface WorkoutsTabProps {
+  uid: string;
   workouts: Workout[];
+  activeSession: WorkoutSession | null;
   mediaMode: MediaMode;
+  driveMode: DriveAuthMode;
+  onStartSession: (workoutId: string, forceNew?: boolean) => Promise<void> | void;
+  onResumeSession: () => void;
+  onAbandonActiveSession: () => Promise<void> | void;
   onRefreshAll: () => Promise<void> | void;
   onSelectExerciseById: (exerciseId: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
 export function WorkoutsTab({
+  uid,
   workouts,
+  activeSession,
   mediaMode,
+  driveMode,
+  onStartSession,
+  onResumeSession,
+  onAbandonActiveSession,
   onRefreshAll,
   onSelectExerciseById,
   onNotify,
@@ -35,6 +55,8 @@ export function WorkoutsTab({
 
   const [selectedWorkoutId, setSelectedWorkoutId] = useState<string>(workouts[0]?.id ?? '');
   const [confirmDeleteWorkout, setConfirmDeleteWorkout] = useState<Workout | null>(null);
+  const [confirmReplaceSessionWorkoutId, setConfirmReplaceSessionWorkoutId] = useState<string | null>(null);
+  const [confirmDiscardActive, setConfirmDiscardActive] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   // Add Exercise Picker Modal
@@ -42,9 +64,6 @@ export function WorkoutsTab({
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerItems, setPickerItems] = useState<Exercise[]>([]);
   const [pickerLoading, setPickerLoading] = useState(false);
-
-  // Optional Rest Timer
-  const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
 
   useEffect(() => {
     if (!selectedWorkoutId && workouts[0]) {
@@ -55,31 +74,23 @@ export function WorkoutsTab({
   }, [workouts, selectedWorkoutId]);
 
   useEffect(() => {
-    if (timerSeconds === null || timerSeconds <= 0) return undefined;
-    const t = setInterval(() => {
-      setTimerSeconds((prev) => {
-        if (prev === null || prev <= 1) {
-          onNotify('info', 'Tempo de descanso concluído!');
-          return null;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(t);
-  }, [timerSeconds, onNotify]);
-
-  useEffect(() => {
     if (!pickerOpen) return;
+    const controller = new AbortController();
     const t = setTimeout(() => {
       setPickerLoading(true);
       api
-        .getExercises({ limit: 30, search: pickerSearch.trim(), availability: 'ativos' })
+        .getExercises({ limit: 30, search: pickerSearch.trim(), availability: 'ativos' }, controller.signal, uid)
         .then((res) => setPickerItems(res.items))
-        .catch(() => undefined)
+        .catch((err) => {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+        })
         .finally(() => setPickerLoading(false));
     }, 250);
-    return () => clearTimeout(t);
-  }, [pickerOpen, pickerSearch]);
+    return () => {
+      clearTimeout(t);
+      controller.abort();
+    };
+  }, [pickerOpen, pickerSearch, uid]);
 
   const activeWorkout = workouts.find((w) => w.id === selectedWorkoutId) ?? workouts[0] ?? null;
 
@@ -173,8 +184,54 @@ export function WorkoutsTab({
     }
   };
 
+  const handleClickStartWorkout = (workoutId: string) => {
+    if (activeSession) {
+      setConfirmReplaceSessionWorkoutId(workoutId);
+      return;
+    }
+    void onStartSession(workoutId, false);
+  };
+
   return (
     <div className="space-y-5">
+      {/* Active / Paused Session Recovery Banner */}
+      {activeSession && (
+        <section
+          aria-label="Treino em andamento"
+          className="bg-amber-950/35 border border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-amber-300">
+              {activeSession.status === 'paused' ? 'Treino pausado' : 'Treino em andamento'}
+            </div>
+            <div className="text-base font-bold text-white">{activeSession.workout_name}</div>
+            <div className="text-xs text-slate-300 tabular-nums">
+              {activeSession.exercises.reduce((acc, ex) => acc + ex.sets.filter((s) => s.completed).length, 0)} séries
+              concluídas · Exercício {Math.min(activeSession.current_exercise_index + 1, activeSession.exercises.length)}{' '}
+              de {activeSession.exercises.length}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmDiscardActive(true)}
+              className="min-h-11 px-3.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-rose-300 active:bg-rose-950/40"
+            >
+              Descartar
+            </button>
+            <button
+              type="button"
+              onClick={onResumeSession}
+              className="min-h-11 px-4 rounded-xl bg-cyan-600 active:bg-cyan-500 text-xs font-semibold text-white inline-flex items-center gap-1.5"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              Continuar treino
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Create Workout Form */}
       <form
         onSubmit={handleCreateWorkout}
@@ -208,23 +265,6 @@ export function WorkoutsTab({
         </div>
       </form>
 
-      {/* Optional Rest Timer Banner */}
-      {timerSeconds !== null && (
-        <div className="bg-cyan-950/60 border border-cyan-500/40 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-cyan-200">
-            <Timer className="w-5 h-5 text-cyan-400" />
-            Descanso restante: <span className="text-white text-base">{timerSeconds}s</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setTimerSeconds(null)}
-            className="min-h-11 px-3 rounded-xl bg-slate-900 text-xs font-semibold text-slate-200"
-          >
-            Parar
-          </button>
-        </div>
-      )}
-
       {/* Workout Selector Chips */}
       {workouts.length === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-2">
@@ -236,13 +276,13 @@ export function WorkoutsTab({
         </div>
       ) : (
         <>
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
             {workouts.map((w) => (
               <button
                 key={w.id}
                 type="button"
                 onClick={() => setSelectedWorkoutId(w.id)}
-                className={`min-h-11 px-4 rounded-xl text-sm font-semibold border shrink-0 transition-colors ${
+                className={`min-h-11 px-4 rounded-xl text-sm font-semibold border shrink-0 transition-colors tabular-nums ${
                   activeWorkout?.id === w.id
                     ? 'bg-cyan-600 border-cyan-500 text-white'
                     : 'bg-slate-900 border-slate-800 text-slate-200 active:bg-slate-800'
@@ -255,22 +295,35 @@ export function WorkoutsTab({
 
           {activeWorkout && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 px-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                 <div>
                   <h3 className="text-base font-bold text-white">{activeWorkout.name}</h3>
                   {activeWorkout.description && (
                     <p className="text-xs text-slate-300 mt-0.5">{activeWorkout.description}</p>
                   )}
                 </div>
-                <button
-                  type="button"
-                  aria-label={`Excluir ficha ${activeWorkout.name}`}
-                  onClick={() => setConfirmDeleteWorkout(activeWorkout)}
-                  className="min-h-11 min-w-11 px-3 rounded-xl bg-slate-900 border border-slate-800 text-rose-400 active:bg-rose-950/40 inline-flex items-center gap-1.5 text-xs font-semibold"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span className="hidden sm:inline">Excluir ficha</span>
-                </button>
+
+                <div className="flex items-center gap-2">
+                  {activeWorkout.exercises.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleClickStartWorkout(activeWorkout.id)}
+                      className="min-h-11 px-4 rounded-xl bg-emerald-600 active:bg-emerald-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      Iniciar treino
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Excluir ficha ${activeWorkout.name}`}
+                    onClick={() => setConfirmDeleteWorkout(activeWorkout)}
+                    className="min-h-11 min-w-11 px-3 rounded-xl bg-slate-900 border border-slate-800 text-rose-400 active:bg-rose-950/40 inline-flex items-center gap-1.5 text-xs font-semibold"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span className="hidden sm:inline">Excluir ficha</span>
+                  </button>
+                </div>
               </div>
 
               {activeWorkout.exercises.length === 0 ? (
@@ -298,6 +351,7 @@ export function WorkoutsTab({
                             mode="thumb"
                             availability={item.availability}
                             mediaMode={mediaMode}
+                            driveMode={driveMode}
                             publicLink={item.public_link}
                             className="w-full h-full"
                           />
@@ -312,11 +366,11 @@ export function WorkoutsTab({
                             {idx + 1}. {item.name}
                           </button>
                           <p className="text-xs text-slate-300 mt-0.5">
-                            {item.category} • {item.primary_muscle}
+                            {item.category} · {item.primary_muscle}
                           </p>
                         </div>
 
-                        {/* Reorder Up/Down + Remove (no drag dependency) */}
+                        {/* Reorder Up/Down + Remove */}
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
@@ -347,8 +401,8 @@ export function WorkoutsTab({
                         </div>
                       </div>
 
-                      {/* Numeric inputs for sets, reps, rest + rest timer button */}
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 items-end">
+                      {/* Numeric inputs for sets, reps, rest */}
+                      <div className="grid grid-cols-3 gap-2 items-end">
                         <div>
                           <label className="block text-xs text-slate-300 mb-1">Séries</label>
                           <input
@@ -363,7 +417,7 @@ export function WorkoutsTab({
                                 void handleUpdateItem(activeWorkout.id, item, { sets: val });
                               }
                             }}
-                            className="w-full min-h-11 bg-slate-950 border border-slate-800 rounded-xl px-3 text-sm text-white"
+                            className="w-full min-h-11 bg-slate-950 border border-slate-800 rounded-xl px-3 text-sm text-white tabular-nums"
                           />
                         </div>
                         <div>
@@ -393,29 +447,21 @@ export function WorkoutsTab({
                                 void handleUpdateItem(activeWorkout.id, item, { rest_seconds: val });
                               }
                             }}
-                            className="w-full min-h-11 bg-slate-950 border border-slate-800 rounded-xl px-3 text-sm text-white"
+                            className="w-full min-h-11 bg-slate-950 border border-slate-800 rounded-xl px-3 text-sm text-white tabular-nums"
                           />
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setTimerSeconds(item.rest_seconds || 60)}
-                          className="col-span-3 sm:col-span-1 min-h-11 rounded-xl bg-slate-800 active:bg-slate-700 text-xs font-semibold text-cyan-300 inline-flex items-center justify-center gap-1.5"
-                        >
-                          <Timer className="w-4 h-4" />
-                          Iniciar descanso
-                        </button>
                       </div>
                     </div>
                   ))}
                 </div>
               )}
 
-              {/* Sticky Add Exercise button above BottomNav */}
-              <div className="sticky bottom-[calc(4.5rem+var(--safe-bottom))] md:bottom-4 pt-2 z-20">
+              {/* Bottom Add Exercise Button */}
+              <div className="pt-2">
                 <button
                   type="button"
                   onClick={() => setPickerOpen(true)}
-                  className="w-full min-h-12 rounded-2xl bg-cyan-600 active:bg-cyan-500 text-sm font-semibold text-white shadow-lg inline-flex items-center justify-center gap-2"
+                  className="w-full min-h-12 rounded-2xl bg-cyan-600 active:bg-cyan-500 text-sm font-semibold text-white inline-flex items-center justify-center gap-2"
                 >
                   <Plus className="w-5 h-5" />
                   Adicionar exercício à ficha
@@ -440,7 +486,7 @@ export function WorkoutsTab({
             onClick={(e) => e.stopPropagation()}
           >
             <header className="flex items-center justify-between px-4 min-h-14 border-b border-slate-800">
-              <h3 className="text-base font-bold text-white">Adicionar a: {activeWorkout.name}</h3>
+              <h3 className="text-base font-bold text-white truncate">Adicionar a: {activeWorkout.name}</h3>
               <button
                 type="button"
                 aria-label="Fechar seleção"
@@ -487,6 +533,7 @@ export function WorkoutsTab({
                         mode="thumb"
                         availability={ex.availability}
                         mediaMode={mediaMode}
+                        driveMode={driveMode}
                         publicLink={ex.public_link}
                         className="w-full h-full"
                       />
@@ -494,7 +541,7 @@ export function WorkoutsTab({
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-semibold text-white line-clamp-1">{ex.name}</div>
                       <div className="text-xs text-slate-300 line-clamp-1">
-                        {ex.category} • {ex.primary_muscle}
+                        {ex.category} · {ex.primary_muscle}
                       </div>
                     </div>
                     <Plus className="w-5 h-5 text-cyan-400 shrink-0" />
@@ -506,7 +553,7 @@ export function WorkoutsTab({
         </div>
       )}
 
-      {/* Custom Bottom-Sheet Confirmation for Deleting Workout (No window.confirm!) */}
+      {/* Confirm Delete Workout */}
       {confirmDeleteWorkout && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -540,6 +587,99 @@ export function WorkoutsTab({
                 className="min-h-12 rounded-xl bg-rose-600 text-sm font-semibold text-white active:bg-rose-500 disabled:opacity-50"
               >
                 {deleting ? 'Excluindo...' : 'Excluir'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Replace Active Session */}
+      {confirmReplaceSessionWorkoutId && activeSession && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setConfirmReplaceSessionWorkoutId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Substituir treino em andamento"
+            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-t-2xl sm:rounded-2xl p-5 space-y-4"
+            style={{ paddingBottom: 'calc(1.25rem + var(--safe-bottom))' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-white">Você já tem um treino aberto</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Deseja retomar <strong className="text-white">{activeSession.workout_name}</strong> ou encerrá-lo para
+                  iniciar este novo treino?
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmReplaceSessionWorkoutId(null);
+                  onResumeSession();
+                }}
+                className="min-h-12 rounded-xl bg-slate-800 text-sm font-semibold text-white active:bg-slate-700"
+              >
+                Retomar anterior
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = confirmReplaceSessionWorkoutId;
+                  setConfirmReplaceSessionWorkoutId(null);
+                  void onStartSession(id, true);
+                }}
+                className="min-h-12 rounded-xl bg-cyan-600 text-sm font-semibold text-white active:bg-cyan-500"
+              >
+                Iniciar novo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Discard Active Session */}
+      {confirmDiscardActive && activeSession && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setConfirmDiscardActive(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirmar descarte da sessão"
+            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-t-2xl sm:rounded-2xl p-5 space-y-4"
+            style={{ paddingBottom: 'calc(1.25rem + var(--safe-bottom))' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold text-white">Descartar sessão em andamento?</h3>
+            <p className="text-xs text-slate-300">
+              A sessão atual de <strong className="text-white">{activeSession.workout_name}</strong> será marcada como
+              interrompida no histórico.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardActive(false)}
+                className="min-h-12 rounded-xl bg-slate-800 text-sm font-semibold text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setConfirmDiscardActive(false);
+                  await onAbandonActiveSession();
+                }}
+                className="min-h-12 rounded-xl bg-rose-600 text-sm font-semibold text-white"
+              >
+                Descartar
               </button>
             </div>
           </div>

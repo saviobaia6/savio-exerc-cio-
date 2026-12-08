@@ -2,13 +2,15 @@
   "id": "/",
   "name": "Biblioteca Inteligente de Exercícios",
   "short_name": "Exercícios",
-  "description": "Catálogo inteligente de exercícios físicos, classificação por IA e montagem de treinos.",
+  "description": "Catálogo inteligente de exercícios físicos, execução guiada de treinos e acompanhamento de progresso.",
   "lang": "pt-BR",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#020617",
   "theme_color": "#020617",
+  "categories": ["fitness", "health", "sports"],
   "icons": [
     {
       "src": "/icons/icon-192.png",

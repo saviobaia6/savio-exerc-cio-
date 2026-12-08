@@ -5,9 +5,10 @@ import { promisify } from 'util';
 import { Readable } from 'stream';
 import { Router, type Request, type Response } from 'express';
 import sharp from 'sharp';
+import { config } from '../config';
 import { db, THUMB_CACHE_DIR, MEDIA_CACHE_DIR } from '../db';
 import { setAppMeta } from '../db/backup';
-import { openMedia, getDriveFileThumbnailLink, fetchDriveThumbnail } from '../drive/client';
+import { openMedia, getDriveFileThumbnailLink, fetchDriveThumbnail, getDriveAuthMode } from '../drive/client';
 import { requireMediaAuth } from '../middleware/auth';
 
 const execFileAsync = promisify(execFile);
@@ -27,14 +28,18 @@ const NEUTRAL_IMAGE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="480" h
   <path d="M212 158 L234 134 L248 148 L256 140 L268 158 Z" fill="#a855f7"/>
 </svg>`;
 
+const NEUTRAL_PDF_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270">
+  <rect width="480" height="270" fill="#0f172a"/>
+  <rect x="195" y="88" width="90" height="94" rx="14" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+  <text x="240" y="143" text-anchor="middle" font-family="system-ui,sans-serif" font-size="24" font-weight="700" fill="#f43f5e">PDF</text>
+</svg>`;
+
 function safeCacheKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 export function getMaxMediaCacheBytes(): number {
-  const mb = Number(process.env.MEDIA_CACHE_MB);
-  const effectiveMb = Number.isFinite(mb) && mb > 0 ? mb : 200;
-  return effectiveMb * 1024 * 1024;
+  return config.mediaCacheMb * 1024 * 1024;
 }
 
 export function enforceMediaCacheLimit(dir: string = MEDIA_CACHE_DIR, maxBytes: number = getMaxMediaCacheBytes()): void {
@@ -105,6 +110,7 @@ export function createMediaStreamHandler(deps: MediaHandlerDeps = {}) {
       if (row.drive_mime_type) {
         res.setHeader('Content-Type', row.drive_mime_type);
       }
+      res.setHeader('Content-Disposition', 'inline');
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'private, max-age=3600');
       return res.sendFile(cachedFilePath);
@@ -141,6 +147,10 @@ export function createMediaStreamHandler(deps: MediaHandlerDeps = {}) {
     if (!upstream.headers.get('content-type') && row.drive_mime_type) {
       res.setHeader('Content-Type', row.drive_mime_type);
     }
+    if (!upstream.headers.get('accept-ranges')) {
+      res.setHeader('Accept-Ranges', 'bytes');
+    }
+    res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'private, max-age=3600');
 
     if (!upstream.body) {
@@ -229,15 +239,27 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
         rawImgBuf = Buffer.from(await imgRes.arrayBuffer());
       }
     } else {
-      const thumbLink = await getDriveFileThumbnailLink(fileId);
-      if (thumbLink) {
-        const tRes = await fetchDriveThumbnail(thumbLink);
-        if (tRes.ok) {
-          rawImgBuf = Buffer.from(await tRes.arrayBuffer());
+      if (getDriveAuthMode() === 'service_account') {
+        const thumbLink = await getDriveFileThumbnailLink(fileId);
+        if (thumbLink) {
+          const hiResLink = thumbLink.replace(/=s\d+$/, '=s480');
+          const tRes = await fetchDriveThumbnail(hiResLink);
+          if (tRes.ok) {
+            rawImgBuf = Buffer.from(await tRes.arrayBuffer());
+          }
         }
       }
 
       if (!rawImgBuf) {
+        const pubRes = await fetch(
+          `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w480`
+        );
+        if (pubRes.ok && (pubRes.headers.get('content-type') || '').startsWith('image/')) {
+          rawImgBuf = Buffer.from(await pubRes.arrayBuffer());
+        }
+      }
+
+      if (!rawImgBuf && row.media_type === 'video') {
         try {
           const tempVideo = path.join(THUMB_CACHE_DIR, `${cacheKey}_tmp_vid`);
           const vidRes = await openMedia(fileId, 'bytes=0-4194303');
@@ -287,5 +309,11 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
 
   res.setHeader('Content-Type', 'image/svg+xml');
   res.setHeader('Cache-Control', 'private, max-age=300');
-  return res.send(row.media_type === 'image' ? NEUTRAL_IMAGE_SVG : NEUTRAL_VIDEO_SVG);
+  return res.send(
+    row.media_type === 'pdf'
+      ? NEUTRAL_PDF_SVG
+      : row.media_type === 'image'
+      ? NEUTRAL_IMAGE_SVG
+      : NEUTRAL_VIDEO_SVG
+  );
 });

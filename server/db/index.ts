@@ -1,25 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import { config } from '../config';
 import { runMigrations } from './migrations';
 
-export function resolveDataDir(): string {
-  const configured = process.env.DATA_DIR?.trim();
-  if (configured) {
-    try {
-      fs.mkdirSync(configured, { recursive: true });
-      fs.accessSync(configured, fs.constants.W_OK);
-      return configured;
-    } catch {
-      // Fall back to workspace ./data if /data is not writable in local container
-    }
-  }
-  const fallback = path.resolve(process.cwd(), 'data');
-  fs.mkdirSync(fallback, { recursive: true });
-  return fallback;
-}
-
-export const DATA_DIR = resolveDataDir();
+export const DATA_DIR = config.dataDir;
 export const THUMB_CACHE_DIR = path.join(DATA_DIR, 'cache', 'thumbs');
 export const MEDIA_CACHE_DIR = path.join(DATA_DIR, 'cache', 'media');
 fs.mkdirSync(THUMB_CACHE_DIR, { recursive: true });

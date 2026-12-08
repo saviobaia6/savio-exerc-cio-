@@ -1,31 +1,35 @@
-import { Dumbbell, FolderSync, Library, ShieldCheck } from 'lucide-react';
+import { BarChart3, Dumbbell, Home, Library, ShieldCheck } from 'lucide-react';
+import type { AppTab } from '../types';
 
-export type AppTab = 'library' | 'sources' | 'validation' | 'workouts';
-
-const ITEMS: { id: AppTab; label: string; Icon: typeof Library }[] = [
-  { id: 'library', label: 'Biblioteca', Icon: Library },
-  { id: 'sources', label: 'Fontes', Icon: FolderSync },
-  { id: 'validation', label: 'Validação', Icon: ShieldCheck },
-  { id: 'workouts', label: 'Treinos', Icon: Dumbbell },
-];
+export type { AppTab };
 
 export function BottomNav({
   active,
   onChange,
-  pending,
+  isAdmin,
+  pendingValidation,
 }: {
   active: AppTab;
   onChange: (t: AppTab) => void;
-  pending: number;
+  isAdmin: boolean;
+  pendingValidation: number;
 }) {
+  const items: Array<{ id: AppTab; label: string; Icon: typeof Home }> = [
+    { id: 'home', label: 'Início', Icon: Home },
+    { id: 'library', label: 'Biblioteca', Icon: Library },
+    { id: 'workouts', label: 'Treinos', Icon: Dumbbell },
+    { id: 'progress', label: 'Progresso', Icon: BarChart3 },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', Icon: ShieldCheck }] : []),
+  ];
+
   return (
     <nav
       aria-label="Navegação principal"
-      className="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur border-t border-slate-800 md:hidden"
+      className="fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 md:hidden"
       style={{ paddingBottom: 'var(--safe-bottom)' }}
     >
-      <ul className="grid grid-cols-4">
-        {ITEMS.map(({ id, label, Icon }) => {
+      <ul className={`grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-4'}`}>
+        {items.map(({ id, label, Icon }) => {
           const on = active === id;
           return (
             <li key={id}>
@@ -37,11 +41,11 @@ export function BottomNav({
                   on ? 'text-cyan-400' : 'text-slate-300 active:text-white'
                 }`}
               >
-                <Icon className="w-6 h-6" aria-hidden="true" />
-                <span>{label}</span>
-                {id === 'validation' && pending > 0 && (
-                  <span className="absolute top-1.5 right-[18%] min-w-5 h-5 px-1 rounded-full bg-amber-500 text-slate-950 text-xs font-bold grid place-items-center">
-                    {pending > 99 ? '99+' : pending}
+                <Icon className="w-5 h-5" aria-hidden="true" />
+                <span className="whitespace-nowrap truncate max-w-full px-1">{label}</span>
+                {id === 'admin' && pendingValidation > 0 && (
+                  <span className="absolute top-1.5 right-[14%] min-w-5 h-5 px-1 rounded-full bg-amber-500 text-slate-950 text-xs font-bold tabular-nums grid place-items-center">
+                    {pendingValidation > 99 ? '99+' : pendingValidation}
                   </span>
                 )}
               </button>

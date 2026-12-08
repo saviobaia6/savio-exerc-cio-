@@ -63,6 +63,7 @@ export const BackupPayloadSchema = z.object({
     .array(
       z.object({
         id: z.string(),
+        user_id: z.string().nullable().optional(),
         name: z.string(),
         description: z.string().nullable().optional(),
         created_at: z.string().optional(),
@@ -103,8 +104,8 @@ export function buildBackupPayload(db: Database.Database): BackupPayload {
     .all() as BackupPayload['exerciseOverrides'];
 
   const rawWorkouts = db
-    .prepare('SELECT id, name, description, created_at FROM workouts ORDER BY created_at ASC')
-    .all() as Array<{ id: string; name: string; description: string | null; created_at: string }>;
+    .prepare('SELECT id, user_id, name, description, created_at FROM workouts ORDER BY created_at ASC')
+    .all() as Array<{ id: string; user_id: string | null; name: string; description: string | null; created_at: string }>;
 
   const itemStmt = db.prepare(
     `SELECT we.id, e.drive_file_id, we.sets, we.reps, we.rest_seconds, we.notes, we.order_index
@@ -198,9 +199,9 @@ export function restoreBackupPayload(
     }
 
     const upsertWorkout = db.prepare(
-      `INSERT INTO workouts (id, name, description, created_at)
-       VALUES (?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
-       ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description`
+      `INSERT INTO workouts (id, user_id, name, description, created_at)
+       VALUES (?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, user_id = COALESCE(workouts.user_id, excluded.user_id)`
     );
     const findExByDrive = db.prepare('SELECT id FROM exercises WHERE drive_file_id = ?');
     const upsertItem = db.prepare(
@@ -215,7 +216,7 @@ export function restoreBackupPayload(
     );
 
     for (const w of payload.workouts) {
-      upsertWorkout.run(w.id, w.name, w.description ?? '', w.created_at ?? null);
+      upsertWorkout.run(w.id, w.user_id ?? null, w.name, w.description ?? '', w.created_at ?? null);
       workoutsRestored++;
       for (const item of w.exercises) {
         const exRow = findExByDrive.get(item.drive_file_id) as { id: string } | undefined;

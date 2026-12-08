@@ -3,9 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
 import { GoogleGenAI, Type } from '@google/genai';
+import { config, getDriveAuthMode, getGeminiApiKey } from '../config';
 import { THUMB_CACHE_DIR } from '../db';
 import { setAppMeta } from '../db/backup';
 import { getDriveFileThumbnailLink, fetchDriveThumbnail } from '../drive/client';
+import { cleanName, isGenericName, needsImage, suggestCategoryFromPath } from '../drive/naming';
 
 const EXERCISE_SCHEMA = {
   type: Type.OBJECT,
@@ -41,7 +43,7 @@ const CATEGORIES_LIST = [
 ];
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY não configurada no servidor.');
   }
@@ -52,11 +54,7 @@ function getAiClient(): GoogleGenAI {
 }
 
 function getModelName(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
-}
-
-function shouldClassifyWithImage(): boolean {
-  return process.env.CLASSIFY_WITH_IMAGE?.trim().toLowerCase() === 'true';
+  return config.geminiModel;
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -94,17 +92,24 @@ async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
 export async function classifyExercise(
   fileName: string,
   folderPath: string,
-  thumb?: { mime: string; b64: string }
+  thumb?: { mime: string; b64: string },
+  suggestedCategory?: string | null
 ) {
   const ai = getAiClient();
+  const displayHint = isGenericName(fileName) ? fileName : cleanName(fileName) || fileName;
+  const folderHint = suggestedCategory
+    ? `Pasta: "${folderPath || 'Raiz'}" (categoria sugerida pela pasta: "${suggestedCategory}", mas corrija se a imagem demonstrar outro músculo).`
+    : `Pasta: "${folderPath || 'Raiz'}".`;
+
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
     {
       text:
         `Identifique o exercício físico demonstrado. ` +
-        `Nome do arquivo: "${fileName}". Pasta: "${folderPath || 'Raiz'}". ` +
+        `Referência do arquivo: "${displayHint}". ${folderHint} ` +
         `Escolha a categoria exatamente dentre: ${CATEGORIES_LIST.join(', ')}. ` +
         `Diferencie músculo principal (agonista) de secundários. ` +
-        `Responda em português do Brasil. Se não houver evidência suficiente para identificar com segurança, retorne confidence abaixo de 0.6 e não invente dados biomecânicos.`,
+        `Responda em português do Brasil e traduza termos em inglês (ex.: hammer curl -> Rosca martelo, dumbbell -> halteres) para o português do Brasil no campo name. ` +
+        `Se não houver evidência suficiente para identificar com segurança, retorne confidence abaixo de 0.6 e não invente dados biomecânicos.`,
     },
   ];
   if (thumb) {
@@ -148,15 +153,29 @@ async function loadThumbForAi(
   }
 
   try {
-    const link = await getDriveFileThumbnailLink(driveFileId);
-    if (link) {
-      const res = await fetchDriveThumbnail(link);
-      if (res.ok) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        const mime = res.headers.get('content-type') || 'image/jpeg';
-        if (mime.startsWith('image/') && buf.length > 0 && buf.length < 4 * 1024 * 1024) {
-          return { mime, b64: buf.toString('base64') };
+    if (getDriveAuthMode() === 'service_account') {
+      const link = await getDriveFileThumbnailLink(driveFileId);
+      if (link) {
+        const hiResLink = link.replace(/=s\d+$/, '=s480');
+        const res = await fetchDriveThumbnail(hiResLink);
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          const mime = res.headers.get('content-type') || 'image/jpeg';
+          if (mime.startsWith('image/') && buf.length > 0 && buf.length < 4 * 1024 * 1024) {
+            return { mime, b64: buf.toString('base64') };
+          }
         }
+      }
+    }
+
+    const publicThumbRes = await fetch(
+      `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveFileId)}&sz=w480`
+    );
+    if (publicThumbRes.ok) {
+      const buf = Buffer.from(await publicThumbRes.arrayBuffer());
+      const mime = publicThumbRes.headers.get('content-type') || 'image/jpeg';
+      if (mime.startsWith('image/') && buf.length > 0 && buf.length < 4 * 1024 * 1024) {
+        return { mime, b64: buf.toString('base64') };
       }
     }
   } catch {
@@ -171,7 +190,7 @@ export async function processIdentificationBatch(
 ) {
   const limit = Math.min(Math.max(Number(options.batchSize) || 10, 1), 10);
   let query = `
-    SELECT id, name, drive_file_id, drive_md5, drive_path
+    SELECT id, name, original_filename, media_type, drive_file_id, drive_md5, drive_path, category
     FROM exercises
     WHERE availability != 'removido'
       AND validation_status != 'Validado'
@@ -188,16 +207,18 @@ export async function processIdentificationBatch(
   const items = db.prepare(query).all(...params) as Array<{
     id: string;
     name: string;
+    original_filename: string | null;
+    media_type: string | null;
     drive_file_id: string;
     drive_md5: string | null;
     drive_path: string | null;
+    category: string;
   }>;
 
   if (items.length === 0) {
     return { processed: 0, identified: 0, lowConfidence: 0, errors: 0, quotaExceeded: false };
   }
 
-  const useImage = shouldClassifyWithImage();
   let identified = 0;
   let lowConfidence = 0;
   let errors = 0;
@@ -211,8 +232,12 @@ export async function processIdentificationBatch(
     while (idx < items.length && !quotaExceeded) {
       const current = items[idx++];
       try {
+        const sourceFileName = current.original_filename || current.name;
+        const useImage =
+          current.media_type !== 'pdf' && needsImage(sourceFileName, config.classifyWithImage);
         const thumb = useImage ? await loadThumbForAi(current.drive_file_id, current.drive_md5) : undefined;
-        const result = await classifyExercise(current.name, current.drive_path || '', thumb);
+        const suggestedCategory = suggestCategoryFromPath(current.drive_path);
+        const result = await classifyExercise(sourceFileName, current.drive_path || '', thumb, suggestedCategory);
         const confidence = Math.min(Math.max(Number(result.confidence ?? 0), 0), 1);
         const status =
           confidence < 0.6 ? 'Identificado pela IA (baixa confiança)' : 'Identificado pela IA';
@@ -246,7 +271,7 @@ export async function processIdentificationBatch(
         ).run(
           result.name || current.name,
           makeSlug(result.name || current.name),
-          result.category || 'Não classificado',
+          result.category || suggestedCategory || 'Não classificado',
           result.primary_muscle || 'Não identificado',
           result.secondary_muscles || '',
           result.equipment || 'Não identificado',

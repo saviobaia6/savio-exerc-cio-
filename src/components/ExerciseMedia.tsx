@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Film, Image as ImageIcon, RefreshCw } from 'lucide-react';
+import { AlertTriangle, FileText, Film, Image as ImageIcon, RefreshCw } from 'lucide-react';
 import { buildSignedUrl, ensureMediaSignature } from '../api';
-import type { MediaMode, MediaSignature } from '../types';
+import type { DriveAuthMode, MediaMode, MediaSignature } from '../types';
 
 interface ExerciseMediaProps {
   fileId: string;
-  mediaType: 'video' | 'image';
+  mediaType: 'video' | 'image' | 'pdf';
   alt: string;
   mode?: 'thumb' | 'player';
   availability?: string;
   mediaMode?: MediaMode;
+  driveMode?: DriveAuthMode;
   publicLink?: number | null;
   className?: string;
 }
@@ -21,6 +22,7 @@ export function ExerciseMedia({
   mode = 'thumb',
   availability = 'disponivel',
   mediaMode = 'proxy',
+  driveMode = 'none',
   publicLink = 0,
   className = '',
 }: ExerciseMediaProps) {
@@ -31,7 +33,10 @@ export function ExerciseMedia({
   const [retryCount, setRetryCount] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(false);
 
-  const useEmbed = mediaMode === 'embed' || (mediaMode === 'auto' && publicLink === 1);
+  // In 'auto' mode: prefer cached/Range proxy when Service Account works; otherwise use Drive embed for public MP4s and proxy for GIFs.
+  const useEmbed =
+    mediaMode === 'embed' ||
+    (mediaMode === 'auto' && driveMode !== 'service_account' && publicLink === 1 && mediaType === 'video');
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.matchMedia) {
@@ -155,7 +160,9 @@ export function ExerciseMedia({
       <div
         className={`flex flex-col items-center justify-center bg-slate-900 text-slate-300 p-4 text-center gap-2 ${className}`}
       >
-        {mediaType === 'image' ? (
+        {mediaType === 'pdf' ? (
+          <FileText className="w-7 h-7 text-rose-400" aria-hidden="true" />
+        ) : mediaType === 'image' ? (
           <ImageIcon className="w-7 h-7 text-purple-400" aria-hidden="true" />
         ) : (
           <Film className="w-7 h-7 text-cyan-400" aria-hidden="true" />
@@ -187,12 +194,35 @@ export function ExerciseMedia({
   const mediaUrl = buildSignedUrl(`/api/media/${encodeURIComponent(fileId)}`, sig);
 
   if (mode === 'player') {
+    if (mediaType === 'pdf') {
+      return (
+        <div className={`relative bg-slate-950 flex flex-col overflow-hidden ${className}`}>
+          <iframe
+            src={mediaUrl}
+            title={alt}
+            className="w-full h-[60dvh] border-0 bg-white"
+          />
+          <div className="px-3 py-2 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-300">
+            <span>Documento PDF</span>
+            <a
+              href={mediaUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="min-h-11 inline-flex items-center px-3 rounded-lg bg-slate-800 text-cyan-300 font-semibold"
+            >
+              Abrir PDF em tela cheia
+            </a>
+          </div>
+        </div>
+      );
+    }
+
     if (mediaType === 'image') {
       return (
         <div className={`relative bg-black flex items-center justify-center overflow-hidden ${className}`}>
           {!loaded && <div className="absolute inset-0 animate-pulse bg-slate-800" />}
           <img
-            src={mediaUrl}
+            src={reducedMotion ? thumbUrl : mediaUrl}
             alt={alt}
             decoding="async"
             onLoad={() => setLoaded(true)}

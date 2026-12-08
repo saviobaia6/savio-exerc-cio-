@@ -16,7 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../api';
-import type { LimitsInfo, MediaMode, ServiceAccountInfo, Source, SyncRun } from '../types';
+import type { DriveStatusResponse, LimitsInfo, MediaMode, ServiceAccountInfo, Source, SyncRun } from '../types';
 
 interface SourcesTabProps {
   sources: Source[];
@@ -60,15 +60,26 @@ export function SourcesTab({
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [activeRuns, setActiveRuns] = useState<Record<string, SyncRun>>({});
+  const [driveStatus, setDriveStatus] = useState<DriveStatusResponse | null>(null);
   const pollersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    let mounted = true;
+    api
+      .getDriveStatus()
+      .then((res) => {
+        if (mounted) setDriveStatus(res);
+      })
+      .catch(() => {
+        // Fallback to props from /api/sources
+      });
     const pollers = pollersRef.current;
     return () => {
+      mounted = false;
       Object.values(pollers).forEach(clearInterval);
     };
-  }, []);
+  }, [serviceAccount.mode, serviceAccount.configured]);
 
   const pollRun = (sourceId: string, runId: string) => {
     if (pollersRef.current[runId]) {
@@ -213,52 +224,84 @@ export function SourcesTab({
     }
   };
 
+  const activeMethod = driveStatus?.method ?? (serviceAccount.mode === 'none' ? 'unconfigured' : serviceAccount.mode);
+  const isDriveAuthenticated = driveStatus ? driveStatus.authenticated : serviceAccount.configured;
+  const activeClientEmail = driveStatus?.clientEmail ?? serviceAccount.clientEmail;
+  const activeModeLabel =
+    activeMethod === 'service_account'
+      ? 'Conta de serviço'
+      : activeMethod === 'api_key'
+      ? 'Chave de API'
+      : 'Não configurado';
+
   return (
     <div className="space-y-5">
-      {/* Service Account Status Banner */}
+      {/* Drive Status & Auth Instructions Banner */}
       <div
         className={`rounded-2xl border p-4 sm:p-5 ${
-          serviceAccount.configured
+          isDriveAuthenticated
             ? 'bg-emerald-950/25 border-emerald-500/30'
             : 'bg-amber-950/25 border-amber-500/30'
         }`}
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="flex items-start gap-3">
-            {serviceAccount.configured ? (
+            {isDriveAuthenticated ? (
               <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
             ) : (
               <ShieldAlert className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
             )}
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-white">
-                {serviceAccount.mode === 'service_account'
-                  ? 'Acesso Centralizado via Conta de Serviço'
-                  : serviceAccount.mode === 'api_key'
-                  ? 'Acesso via Chave de API do Google Drive (Somente Leitura)'
-                  : 'Acesso ao Google Drive não configurado'}
-              </h3>
-              {serviceAccount.mode === 'service_account' ? (
-                <p className="text-xs text-slate-200 mt-1 leading-relaxed">
-                  Os usuários visualizam tudo dentro do aplicativo. Para autorizar uma pasta, compartilhe-a no Drive como{' '}
-                  <strong>Leitor</strong> com o e-mail abaixo:
+            <div className="min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-white">
+                  {!isDriveAuthenticated
+                    ? 'Credencial do Google Drive precisa de ajuste'
+                    : activeMethod === 'service_account'
+                    ? 'Acesso Centralizado via Conta de Serviço'
+                    : 'Acesso via Chave de API do Google Drive (Somente Leitura)'}
+                </h3>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-slate-950 border border-slate-700 text-xs font-medium text-cyan-300">
+                  Modo ativo: <strong className="ml-1 text-white">{activeModeLabel}</strong>
+                </span>
+              </div>
+
+              {isDriveAuthenticated && activeMethod === 'service_account' ? (
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  Os usuários visualizam tudo dentro do aplicativo. Para autorizar uma pasta privada, compartilhe-a no Drive
+                  como <strong>Leitor</strong> com o e-mail abaixo:
                 </p>
-              ) : serviceAccount.mode === 'api_key' ? (
-                <p className="text-xs text-slate-200 mt-1 leading-relaxed">
+              ) : isDriveAuthenticated && activeMethod === 'api_key' ? (
+                <p className="text-xs text-slate-200 leading-relaxed">
                   Usando <code className="bg-slate-900 px-1.5 py-0.5 rounded">GOOGLE_API_KEY</code> no servidor. As
                   pastas e mídias precisam estar compartilhadas no Drive como{' '}
                   <strong>Qualquer pessoa com o link (Leitor)</strong>.
                 </p>
               ) : (
-                <p className="text-xs text-amber-200 mt-1 leading-relaxed">
-                  Configure GOOGLE_SERVICE_ACCOUNT_JSON_B64 ou GOOGLE_API_KEY no servidor para habilitar a leitura e
-                  sincronização de pastas.
-                </p>
+                <div className="space-y-2 text-xs text-amber-100 leading-relaxed">
+                  <p>
+                    {driveStatus?.message ||
+                      'Configure GOOGLE_API_KEY ou GOOGLE_SERVICE_ACCOUNT_JSON_B64 no servidor para habilitar a leitura e sincronização de pastas.'}
+                  </p>
+                  <ul className="space-y-1.5 bg-slate-950/70 border border-amber-500/25 rounded-xl p-3 text-slate-200">
+                    <li>
+                      <strong className="text-white">Opção 1 — Pastas públicas (GOOGLE_API_KEY):</strong> crie uma chave
+                      restrita à Google Drive API, configure{' '}
+                      <code className="bg-slate-900 px-1 py-0.5 rounded">GOOGLE_API_KEY</code> nos segredos do servidor
+                      e deixe a pasta no Drive como <em>Qualquer pessoa com o link (Leitor)</em>.
+                    </li>
+                    <li>
+                      <strong className="text-white">Opção 2 — Pastas privadas (GOOGLE_SERVICE_ACCOUNT_JSON_B64):</strong>{' '}
+                      codifique o JSON da conta de serviço em Base64 (<code className="bg-slate-900 px-1 py-0.5 rounded">base64 -w0 chave.json</code>)
+                      e compartilhe a pasta no Drive com o <code className="bg-slate-900 px-1 py-0.5 rounded">client_email</code>{' '}
+                      da conta como <em>Leitor</em>.
+                    </li>
+                  </ul>
+                </div>
               )}
 
-              {serviceAccount.mode === 'service_account' && serviceAccount.clientEmail && (
-                <div className="mt-2.5 flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 max-w-full">
-                  <code className="text-xs text-cyan-300 truncate select-all">{serviceAccount.clientEmail}</code>
+              {activeMethod === 'service_account' && activeClientEmail && (
+                <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 max-w-full">
+                  <code className="text-xs text-cyan-300 truncate select-all">{activeClientEmail}</code>
                   <button
                     type="button"
                     onClick={copyServiceEmail}
@@ -275,7 +318,7 @@ export function SourcesTab({
           <button
             type="button"
             onClick={() => handleSync('all')}
-            disabled={!serviceAccount.configured}
+            disabled={!isDriveAuthenticated}
             className="min-h-11 inline-flex items-center justify-center gap-2 px-4 rounded-xl text-xs font-semibold bg-cyan-600 active:bg-cyan-500 text-white disabled:opacity-40 transition-colors shrink-0"
           >
             <FolderSync className="w-4 h-4" />
@@ -291,9 +334,14 @@ export function SourcesTab({
             <Gauge className="w-5 h-5 text-cyan-400" />
             <h3 className="text-sm font-semibold text-white">Painel de Limites e Custo Zero</h3>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs font-medium text-cyan-300 w-fit">
-            MEDIA_MODE: <strong className="uppercase">{mediaMode}</strong>
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs font-medium text-slate-200 w-fit">
+              Drive: <strong className="text-white">{activeModeLabel}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs font-medium text-cyan-300 w-fit">
+              MEDIA_MODE: <strong className="uppercase">{mediaMode}</strong>
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -476,7 +524,7 @@ export function SourcesTab({
 
                   <button
                     type="button"
-                    disabled={isRunning || !serviceAccount.configured}
+                    disabled={isRunning || !isDriveAuthenticated}
                     onClick={() => handleSync(src.id)}
                     className="min-h-11 inline-flex items-center gap-1.5 px-4 rounded-xl text-xs font-semibold bg-cyan-600 active:bg-cyan-500 text-white disabled:opacity-40"
                   >
@@ -502,8 +550,10 @@ export function SourcesTab({
                     Execução: <strong className="text-white">{run.status}</strong>
                   </span>
                   <span>
-                    Total: <strong>{run.total}</strong> • Novos: <strong className="text-emerald-400">{run.novos}</strong> •
-                    Alterados: <strong className="text-cyan-400">{run.alterados}</strong> • Removidos:{' '}
+                    Pastas lidas: <strong className="text-cyan-300">{run.folders_read ?? 0}</strong> • Arquivos
+                    encontrados: <strong>{run.total}</strong> • Novos:{' '}
+                    <strong className="text-emerald-400">{run.novos}</strong> • Alterados:{' '}
+                    <strong className="text-cyan-400">{run.alterados}</strong> • Removidos:{' '}
                     <strong className="text-amber-400">{run.removidos}</strong>
                   </span>
                 </div>

@@ -1,6 +1,18 @@
 import { GoogleAuth } from 'google-auth-library';
+import {
+  config,
+  getDriveApiKey,
+  getDriveAuthMode,
+  getServiceAccountCredentials,
+  type DriveAuthMode,
+  type ServiceAccountCredentials,
+} from '../config';
+
+export { getDriveAuthMode, type DriveAuthMode };
 
 const FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,}$/;
+export const FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
 export function extractFolderId(input: string): string {
   const m = input.match(/folders\/([A-Za-z0-9_-]+)/);
@@ -11,57 +23,19 @@ export function extractFolderId(input: string): string {
   return id;
 }
 
-export type DriveAuthMode = 'service_account' | 'api_key' | 'none';
-
-interface ServiceAccountCredentials {
-  client_email?: string;
-  private_key?: string;
-  [key: string]: unknown;
-}
-
-function parseServiceAccountCredentials(): ServiceAccountCredentials | null {
-  const b64 = process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64?.trim();
-  if (!b64 || b64 === 'e30=') return null;
-  try {
-    const raw = Buffer.from(b64, 'base64').toString('utf8');
-    const parsed = JSON.parse(raw) as ServiceAccountCredentials;
-    if (
-      typeof parsed.client_email !== 'string' ||
-      !parsed.client_email.trim() ||
-      typeof parsed.private_key !== 'string' ||
-      !parsed.private_key.trim()
-    ) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+export function isSupportedMediaMime(mimeType: string): boolean {
+  return (
+    mimeType.startsWith('video/') ||
+    mimeType.startsWith('image/') ||
+    mimeType === 'application/pdf'
+  );
 }
 
 let cachedAuth: GoogleAuth | null = null;
-let cachedRawB64: string | undefined = undefined;
-let cachedCreds: ServiceAccountCredentials | null = null;
+let cachedCredKey: string | undefined = undefined;
 
 function getCredentials(): ServiceAccountCredentials | null {
-  const rawB64 = process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64?.trim() ?? '';
-  if (cachedRawB64 !== rawB64) {
-    cachedRawB64 = rawB64;
-    cachedCreds = parseServiceAccountCredentials();
-    cachedAuth = null;
-  }
-  return cachedCreds;
-}
-
-function getGoogleApiKey(): string | null {
-  const key = process.env.GOOGLE_API_KEY?.trim();
-  return key ? key : null;
-}
-
-export function getDriveAuthMode(): DriveAuthMode {
-  if (getCredentials()) return 'service_account';
-  if (getGoogleApiKey()) return 'api_key';
-  return 'none';
+  return getServiceAccountCredentials();
 }
 
 export function getServiceAccountInfo(): {
@@ -78,8 +52,103 @@ export function getServiceAccountInfo(): {
   };
 }
 
+export type DriveStatusInfo = {
+  authenticated: boolean;
+  method: 'service_account' | 'api_key' | 'unconfigured';
+  clientEmail: string | null;
+  message: string;
+};
+
+export function getDriveStatus(): DriveStatusInfo {
+  const info = getServiceAccountInfo();
+  if (info.mode === 'service_account') {
+    return {
+      authenticated: true,
+      method: 'service_account',
+      clientEmail: info.clientEmail,
+      message: 'Autenticado via Conta de Serviço (drive.readonly).',
+    };
+  }
+  if (info.mode === 'api_key') {
+    const apiKey = getDriveApiKey() ?? '';
+    if (apiKey.startsWith('AQ.')) {
+      return {
+        authenticated: false,
+        method: 'api_key',
+        clientEmail: null,
+        message:
+          "A chave configurada em GOOGLE_API_KEY começa com 'AQ.' (chave do Gemini/AI Studio) e não funciona na Google Drive API. Use uma chave do Google Cloud ('AIza...') com a Google Drive API ativada ou uma Conta de Serviço.",
+      };
+    }
+    return {
+      authenticated: true,
+      method: 'api_key',
+      clientEmail: null,
+      message: 'Autenticado via GOOGLE_API_KEY (somente leitura para pastas públicas).',
+    };
+  }
+  return {
+    authenticated: false,
+    method: 'unconfigured',
+    clientEmail: null,
+    message: 'Configure GOOGLE_API_KEY ou GOOGLE_SERVICE_ACCOUNT_JSON_B64 no servidor.',
+  };
+}
+
 export function redactDriveKeyFromText(text: string): string {
   return text.replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
+}
+
+interface GoogleApiErrorBody {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+    errors?: Array<{ reason?: string; message?: string; domain?: string }>;
+  };
+}
+
+async function parseGoogleDriveError(res: Response): Promise<{ reason: string; detail: string }> {
+  try {
+    const raw = await res.clone().text();
+    const parsed = JSON.parse(raw) as GoogleApiErrorBody;
+    const reason = parsed.error?.errors?.[0]?.reason || parsed.error?.status || '';
+    const detail = redactDriveKeyFromText(parsed.error?.message || parsed.error?.errors?.[0]?.message || '');
+    return { reason, detail };
+  } catch {
+    return { reason: '', detail: '' };
+  }
+}
+
+function explainDriveAuthOrPermissionFailure(
+  status: number,
+  mode: DriveAuthMode,
+  reason: string,
+  detail: string,
+  clientEmail: string | null
+): string {
+  const combined = `${reason} ${detail}`.toLowerCase();
+  if (combined.includes('accessnotconfigured') || combined.includes('has not been used in project') || combined.includes('it is disabled')) {
+    return 'A Google Drive API não está ativada no projeto desta chave. Ative "Google Drive API" em APIs e Serviços no Google Cloud Console.';
+  }
+  if (combined.includes('referer') || combined.includes('referrer')) {
+    return 'A chave de API possui restrição por site (HTTP referer), o que bloqueia chamadas feitas pelo servidor. Remova a restrição de referenciador no Google Cloud Console.';
+  }
+  if (combined.includes('api_key_invalid') || combined.includes('api key not valid') || combined.includes('api keys are not supported')) {
+    return 'Chave de API inválida para a Google Drive API. Gere uma chave no Google Cloud Console (prefixo AIza...) com acesso à Google Drive API ou use Conta de Serviço.';
+  }
+  if (status === 401) {
+    return mode === 'api_key'
+      ? `Chave de API do Google inválida ou sem acesso à Drive API.${detail ? ` (${detail})` : ''}`
+      : `Credencial de conta de serviço inválida ou expirada.${detail ? ` (${detail})` : ''}`;
+  }
+  if (status === 403 || status === 404) {
+    const emailHint = clientEmail ? ` (${clientEmail})` : '';
+    return mode === 'api_key'
+      ? `Sem permissão. A pasta precisa estar com o link aberto para qualquer pessoa (Leitor).${detail ? ` (${detail})` : ''}`
+      : `Sem permissão. Compartilhe a pasta com a conta de serviço${emailHint} ou deixe o link aberto para qualquer pessoa.`;
+  }
+  return detail || `Google Drive respondeu HTTP ${status}.`;
 }
 
 function getAuthClient(): GoogleAuth {
@@ -90,7 +159,9 @@ function getAuthClient(): GoogleAuth {
       'Configure GOOGLE_SERVICE_ACCOUNT_JSON_B64 ou GOOGLE_API_KEY no servidor'
     );
   }
-  if (!cachedAuth) {
+  const credKey = `${creds.client_email}:${creds.private_key.slice(0, 32)}`;
+  if (!cachedAuth || cachedCredKey !== credKey) {
+    cachedCredKey = credKey;
     cachedAuth = new GoogleAuth({
       credentials: creds,
       scopes: ['https://www.googleapis.com/auth/drive.readonly'],
@@ -129,7 +200,7 @@ export async function driveGet(
   }
 
   if (mode === 'api_key') {
-    const apiKey = getGoogleApiKey()!;
+    const apiKey = getDriveApiKey()!;
     headers.delete('Authorization');
     const parsedUrl = new URL(url);
     parsedUrl.searchParams.set('key', apiKey);
@@ -140,16 +211,6 @@ export async function driveGet(
     503,
     'Configure GOOGLE_SERVICE_ACCOUNT_JSON_B64 ou GOOGLE_API_KEY no servidor'
   );
-}
-
-/** Busca uma URL de miniatura (thumbnailLink) respeitando o modo ativo, sem expor chave nem enviar Bearer no modo API Key. */
-export async function fetchDriveThumbnail(thumbnailUrl: string): Promise<Response> {
-  const mode = getDriveAuthMode();
-  if (mode === 'service_account') {
-    const token = await driveToken().catch(() => null);
-    return fetch(thumbnailUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
-  }
-  return fetch(thumbnailUrl);
 }
 
 export type DriveFile = {
@@ -167,19 +228,116 @@ export type DriveFile = {
   imageMediaMetadata?: { width?: number; height?: number };
 };
 
+export interface DriveListParams {
+  q: string;
+  pageSize?: number;
+  fields: string;
+  orderBy?: string;
+  pageToken?: string;
+  supportsAllDrives?: boolean;
+  includeItemsFromAllDrives?: boolean;
+}
+
+export interface DriveClient {
+  mode: Exclude<DriveAuthMode, 'none'>;
+  clientEmail: string | null;
+  files: {
+    list: (params: DriveListParams) => Promise<{ nextPageToken?: string; files?: DriveFile[] }>;
+    getMedia: (fileId: string, range?: string) => Promise<Response>;
+    getMetadata: (fileId: string, fields: string) => Promise<Response>;
+  };
+}
+
+/**
+ * Inicializa o cliente do Google Drive com prioridade:
+ * 1) GOOGLE_SERVICE_ACCOUNT_JSON_B64 (GoogleAuth com drive.readonly)
+ * 2) GOOGLE_API_KEY (Drive API v3 para pastas compartilhadas com o link)
+ * Fallback: erro explícito orientando configurar uma das credenciais.
+ */
+export function getDriveClient(fetchImpl: typeof fetch = fetch): DriveClient {
+  const mode = getDriveAuthMode();
+  if (mode === 'none') {
+    throw new DriveError(
+      503,
+      'Credencial do Google Drive não configurada. Configure GOOGLE_API_KEY ou GOOGLE_SERVICE_ACCOUNT_JSON_B64 no servidor.'
+    );
+  }
+
+  const creds = mode === 'service_account' ? getCredentials() : null;
+
+  return {
+    mode,
+    clientEmail: creds?.client_email ?? null,
+    files: {
+      async list(params: DriveListParams) {
+        const search = new URLSearchParams({
+          q: params.q,
+          pageSize: String(params.pageSize ?? 1000),
+          fields: params.fields,
+          supportsAllDrives: String(params.supportsAllDrives ?? true),
+          includeItemsFromAllDrives: String(params.includeItemsFromAllDrives ?? true),
+        });
+        if (params.orderBy) search.set('orderBy', params.orderBy);
+        if (params.pageToken) search.set('pageToken', params.pageToken);
+
+        const res = await driveGet(
+          `https://www.googleapis.com/drive/v3/files?${search.toString()}`,
+          {},
+          fetchImpl
+        );
+        if (res.status === 429) {
+          throw new DriveError(429, 'Limite de uso do Google atingido, tente mais tarde');
+        }
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          const { reason, detail } = await parseGoogleDriveError(res);
+          throw new DriveError(
+            res.status,
+            explainDriveAuthOrPermissionFailure(res.status, mode, reason, detail, creds?.client_email ?? null)
+          );
+        }
+        if (!res.ok) {
+          const { detail } = await parseGoogleDriveError(res);
+          throw new DriveError(res.status, `Falha ao listar pasta (HTTP ${res.status})${detail ? `: ${detail}` : '.'}`);
+        }
+        return (await res.json()) as { nextPageToken?: string; files?: DriveFile[] };
+      },
+      async getMedia(fileId: string, range?: string) {
+        return driveGet(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+          range ? { headers: { Range: range } } : {},
+          fetchImpl
+        );
+      },
+      async getMetadata(fileId: string, fields: string) {
+        return driveGet(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(fields)}&supportsAllDrives=true`,
+          {},
+          fetchImpl
+        );
+      },
+    },
+  };
+}
+
+/** Busca uma URL de miniatura (thumbnailLink) respeitando o modo ativo, sem expor chave nem enviar Bearer no modo API Key. */
+export async function fetchDriveThumbnail(thumbnailUrl: string): Promise<Response> {
+  const mode = getDriveAuthMode();
+  if (mode === 'service_account') {
+    const token = await driveToken().catch(() => null);
+    return fetch(thumbnailUrl, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
+  }
+  return fetch(thumbnailUrl);
+}
+
 export type MediaMode = 'proxy' | 'embed' | 'auto';
 
 export function getMediaMode(): MediaMode {
-  const raw = (process.env.MEDIA_MODE || 'proxy').trim().toLowerCase();
-  if (raw === 'embed' || raw === 'auto') return raw;
-  return 'proxy';
+  return config.mediaMode;
 }
 
 export function isPublicLink(file: DriveFile): boolean {
   return Boolean(file.permissions?.some((p) => p.type === 'anyone')) || getDriveAuthMode() === 'api_key';
 }
-
-export const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 export type FolderAccessResult =
   | { status: 'Conectado'; name: string; shared: boolean; ownedByMe: boolean }
@@ -207,6 +365,18 @@ export async function checkFolderAccess(
     };
   }
 
+  if (info.mode === 'api_key' && driveGetFn === driveGet) {
+    const apiKey = getDriveApiKey() ?? '';
+    if (apiKey.startsWith('AQ.')) {
+      return {
+        status: 'Erro de acesso',
+        httpStatus: 401,
+        message:
+          "A chave configurada em GOOGLE_API_KEY começa com 'AQ.' (chave do Gemini/AI Studio) e não funciona na Google Drive API. Crie uma chave de API do Google Cloud (prefixo 'AIza...') com a Google Drive API ativada ou configure GOOGLE_SERVICE_ACCOUNT_JSON_B64.",
+      };
+    }
+  }
+
   let res: Response;
   try {
     res = await driveGetFn(
@@ -222,24 +392,19 @@ export async function checkFolderAccess(
   }
 
   if (res.status === 401) {
+    const { reason, detail } = await parseGoogleDriveError(res);
     return {
       status: 'Erro de acesso',
       httpStatus: 401,
-      message:
-        info.mode === 'api_key'
-          ? 'Chave de API do Google inválida ou sem acesso à Drive API.'
-          : 'Credencial de conta de serviço inválida ou expirada.',
+      message: explainDriveAuthOrPermissionFailure(401, info.mode, reason, detail, info.clientEmail),
     };
   }
   if (res.status === 403 || res.status === 404) {
-    const emailHint = info.clientEmail ? ` (${info.clientEmail})` : '';
+    const { reason, detail } = await parseGoogleDriveError(res);
     return {
       status: 'Sem permissão',
       httpStatus: res.status,
-      message:
-        info.mode === 'api_key'
-          ? 'Sem permissão. A pasta precisa estar com o link aberto para qualquer pessoa (Leitor).'
-          : `Sem permissão. Compartilhe a pasta com a conta de serviço${emailHint} ou deixe o link aberto para qualquer pessoa.`,
+      message: explainDriveAuthOrPermissionFailure(res.status, info.mode, reason, detail, info.clientEmail),
     };
   }
   if (res.status === 429) {
@@ -250,10 +415,11 @@ export async function checkFolderAccess(
     };
   }
   if (!res.ok) {
+    const { reason, detail } = await parseGoogleDriveError(res);
     return {
       status: 'Erro de acesso',
       httpStatus: res.status >= 500 ? res.status : 502,
-      message: `Google Drive respondeu HTTP ${res.status}.`,
+      message: explainDriveAuthOrPermissionFailure(res.status, info.mode, reason, detail, info.clientEmail),
     };
   }
 
@@ -292,75 +458,85 @@ const FIELDS =
   'nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime,thumbnailLink,webViewLink,permissions(type,role),' +
   'shortcutDetails(targetId,targetMimeType),videoMediaMetadata(durationMillis,width,height),imageMediaMetadata(width,height))';
 
-async function* listChildren(folderId: string): AsyncGenerator<DriveFile> {
-  if (!FOLDER_ID_RE.test(folderId)) {
+export type DriveMediaItem = DriveFile & { path: string };
+
+/**
+ * Percorre recursivamente uma pasta e todas as suas subpastas no Google Drive,
+ * tratando paginação completa (nextPageToken), Drives Compartilhados, atalhos e
+ * aceitando image/*, video/* e application/pdf.
+ */
+export async function* listFilesInFolderRecursive(
+  drive: DriveClient,
+  rootFolderId: string,
+  currentPath = '',
+  onFolderVisited?: (foldersVisited: number, folderPath: string) => void
+): AsyncGenerator<DriveMediaItem> {
+  if (!FOLDER_ID_RE.test(rootFolderId)) {
     throw new DriveError(400, 'ID de pasta do Google Drive inválido.');
   }
-  let pageToken: string | undefined;
-  do {
-    const params = new URLSearchParams({
-      q: `'${folderId}' in parents and trashed = false`,
-      pageSize: '1000',
-      fields: FIELDS,
-      orderBy: 'name',
-      supportsAllDrives: 'true',
-      includeItemsFromAllDrives: 'true',
-    });
-    if (pageToken) params.set('pageToken', pageToken);
 
-    const res = await driveGet(`https://www.googleapis.com/drive/v3/files?${params}`);
-    if (res.status === 429) {
-      throw new DriveError(429, 'Limite de uso do Google atingido, tente mais tarde');
-    }
-    if (res.status === 403 || res.status === 404) {
-      throw new DriveError(res.status, 'Sem permissão para listar a pasta (verifique o compartilhamento).');
-    }
-    if (!res.ok) {
-      throw new DriveError(res.status, `Falha ao listar pasta ${folderId} (HTTP ${res.status}).`);
-    }
-    const data = (await res.json()) as { nextPageToken?: string; files?: DriveFile[] };
-    for (const f of data.files ?? []) {
-      yield f;
-    }
-    pageToken = data.nextPageToken;
-  } while (pageToken);
-}
-
-/** Percorre a pasta e TODAS as subpastas recursivamente, devolvendo vídeos e imagens. */
-export async function* walkMedia(rootId: string): AsyncGenerator<DriveFile & { path: string }> {
-  const stack: Array<{ id: string; path: string }> = [{ id: rootId, path: '' }];
+  const stack: Array<{ id: string; path: string }> = [{ id: rootFolderId, path: currentPath }];
   const visited = new Set<string>();
+  let foldersVisited = 0;
 
   while (stack.length > 0) {
     const cur = stack.pop()!;
     if (visited.has(cur.id)) continue;
     visited.add(cur.id);
+    foldersVisited += 1;
+    onFolderVisited?.(foldersVisited, cur.path);
 
-    for await (const f of listChildren(cur.id)) {
-      let targetId = f.id;
-      let targetMime = f.mimeType;
+    let pageToken: string | undefined;
+    do {
+      const data = await drive.files.list({
+        q: `'${cur.id}' in parents and trashed = false`,
+        pageSize: 1000,
+        fields: FIELDS,
+        orderBy: 'name',
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+        pageToken,
+      });
 
-      if (f.mimeType === 'application/vnd.google-apps.shortcut' && f.shortcutDetails?.targetId) {
-        targetId = f.shortcutDetails.targetId;
-        targetMime = f.shortcutDetails.targetMimeType || f.mimeType;
-      }
+      for (const f of data.files ?? []) {
+        let targetId = f.id;
+        let targetMime = f.mimeType;
 
-      if (targetMime === FOLDER_MIME) {
-        if (!visited.has(targetId)) {
-          stack.push({ id: targetId, path: cur.path ? `${cur.path}/${f.name}` : f.name });
+        if (f.mimeType === SHORTCUT_MIME && f.shortcutDetails?.targetId) {
+          targetId = f.shortcutDetails.targetId;
+          targetMime = f.shortcutDetails.targetMimeType || f.mimeType;
         }
-      } else if (targetMime.startsWith('video/') || targetMime.startsWith('image/')) {
-        yield { ...f, id: targetId, mimeType: targetMime, path: cur.path };
+
+        if (targetMime === FOLDER_MIME) {
+          if (!visited.has(targetId)) {
+            stack.push({
+              id: targetId,
+              path: cur.path ? `${cur.path}/${f.name}` : f.name,
+            });
+          }
+        } else if (isSupportedMediaMime(targetMime)) {
+          yield { ...f, id: targetId, mimeType: targetMime, path: cur.path };
+        }
       }
-    }
+
+      pageToken = data.nextPageToken;
+    } while (pageToken);
   }
+}
+
+/** Percorre a pasta e TODAS as subpastas recursivamente usando o cliente configurado no servidor. */
+export async function* walkMedia(
+  rootId: string,
+  onFolderVisited?: (foldersVisited: number, folderPath: string) => void
+): AsyncGenerator<DriveMediaItem> {
+  const drive = getDriveClient();
+  yield* listFilesInFolderRecursive(drive, rootId, '', onFolderVisited);
 }
 
 /** Busca metadados atualizados (ex.: thumbnailLink) de um arquivo. */
 export async function getDriveFileThumbnailLink(fileId: string): Promise<string | null> {
-  const res = await driveGet(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=thumbnailLink&supportsAllDrives=true`
-  );
+  const drive = getDriveClient();
+  const res = await drive.files.getMetadata(fileId, 'thumbnailLink');
   if (!res.ok) return null;
   const data = (await res.json()) as { thumbnailLink?: string };
   return data.thumbnailLink ?? null;
@@ -368,8 +544,6 @@ export async function getDriveFileThumbnailLink(fileId: string): Promise<string 
 
 /** Baixa ou faz stream de mídia (com suporte a Range) para servir pelo app. */
 export async function openMedia(fileId: string, range?: string): Promise<Response> {
-  return driveGet(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-    range ? { headers: { Range: range } } : {}
-  );
+  const drive = getDriveClient();
+  return drive.files.getMedia(fileId, range);
 }

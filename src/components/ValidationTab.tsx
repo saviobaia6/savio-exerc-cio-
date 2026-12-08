@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Edit3, ShieldCheck, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import type { Exercise, MediaMode, Stats } from '../types';
+import type { DriveAuthMode, Exercise, MediaMode, Stats } from '../types';
 import { ExerciseMedia } from './ExerciseMedia';
 
 interface ValidationTabProps {
   stats: Stats;
   mediaMode: MediaMode;
+  driveMode: DriveAuthMode;
   refreshTick: number;
   onSelectExercise: (exercise: Exercise, openInEdit?: boolean) => void;
   onRefreshAll: () => Promise<void> | void;
@@ -16,6 +17,7 @@ interface ValidationTabProps {
 export function ValidationTab({
   stats,
   mediaMode,
+  driveMode,
   refreshTick,
   onSelectExercise,
   onRefreshAll,
@@ -187,6 +189,7 @@ export function ValidationTab({
                       mode="thumb"
                       availability={ex.availability}
                       mediaMode={mediaMode}
+                      driveMode={driveMode}
                       publicLink={ex.public_link}
                       className="w-full h-full"
                     />

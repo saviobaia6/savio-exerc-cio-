@@ -4,7 +4,10 @@ import { fileURLToPath } from 'url';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
+dotenv.config();
+
 import { z } from 'zod';
+import { config } from './server/config';
 import { db } from './server/db';
 import {
   BackupPayloadSchema,
@@ -13,13 +16,24 @@ import {
   restoreBackupPayload,
   writeAutoBackup,
 } from './server/db/backup';
-import { checkFolderAccess, extractFolderId, getMediaMode, getServiceAccountInfo } from './server/drive/client';
+import {
+  checkFolderAccess,
+  extractFolderId,
+  getDriveStatus,
+  getMediaMode,
+  getServiceAccountInfo,
+} from './server/drive/client';
 import { startSync, type SourceRecord } from './server/drive/sync';
 import { mediaRouter } from './server/routes/media';
-import { requireUser, signMediaParams, type AuthenticatedRequest } from './server/middleware/auth';
+import { createV2Router } from './server/routes/v2';
+import {
+  createRequireUser,
+  requireAdmin,
+  signMediaParams,
+  type AuthenticatedRequest,
+} from './server/middleware/auth';
+import { createRateLimiter } from './server/middleware/rateLimit';
 import { processIdentificationBatch, smartSearchExercises } from './server/ai/classifier';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,11 +106,13 @@ const ExercisesQuerySchema = z.object({
   category: z.string().trim().max(80).default('Todos'),
   muscle: z.string().trim().max(120).default('Todos'),
   equipment: z.string().trim().max(120).default('Todos'),
-  media_type: z.enum(['Todos', 'video', 'image']).default('Todos'),
+  media_type: z.enum(['Todos', 'video', 'image', 'pdf']).default('Todos'),
   drive_path: z.string().trim().max(300).default('Todos'),
   availability: z.enum(['ativos', 'disponivel', 'alterado', 'removido', 'Todos']).default('ativos'),
   validation_status: z.enum(['Todos', 'Validado', 'Rejeitado', 'Aguardando validação']).default('Todos'),
   source_id: z.string().trim().max(80).default('Todos'),
+  include_duplicates: z.enum(['true', 'false']).default('false'),
+  favorites_only: z.enum(['true', 'false']).default('false'),
   sort: z.enum(['recent', 'confidence_asc']).default('recent'),
 });
 
@@ -107,8 +123,11 @@ async function startServer() {
   // Media and thumbnail routes use Firebase Bearer OR short-lived HMAC signed URLs
   app.use('/api', mediaRouter);
 
-  // All remaining /api/* routes strictly require a verified Firebase ID token
-  app.use('/api', requireUser);
+  // All remaining /api/* routes strictly require a verified Firebase ID token + user record
+  app.use('/api', createRequireUser(db));
+  app.use('/api', createRateLimiter({ windowMs: 60_000, max: 240, keyPrefix: 'api-general' }));
+  app.use('/api/ai', createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'api-ai' }));
+  app.use('/api/drive/sync', createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'api-sync' }));
 
   // Returns short-lived HMAC parameters for <video src> and <img src>
   app.get('/api/auth/media-signature', (req: AuthenticatedRequest, res) => {
@@ -117,8 +136,13 @@ async function startServer() {
     return res.json(signMediaParams(uid));
   });
 
-  // ==================== SOURCES & LIMITS ROUTES ====================
-  app.get('/api/sources', (req, res) => {
+  // ==================== DRIVE DIAGNOSTICS ROUTE (ADMIN) ====================
+  app.get('/api/drive/status', requireAdmin, (_req, res) => {
+    res.json(getDriveStatus());
+  });
+
+  // ==================== SOURCES & LIMITS ROUTES (ADMIN) ====================
+  app.get('/api/sources', requireAdmin, (req, res) => {
     const includeInactive = req.query.includeInactive === 'true';
     const query = includeInactive
       ? 'SELECT * FROM sources ORDER BY active DESC, created_at ASC'
@@ -145,7 +169,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/sources', async (req, res) => {
+  app.post('/api/sources', requireAdmin, async (req, res) => {
     const parsed = CreateSourceSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Dados inválidos.', details: parsed.error.flatten() });
@@ -183,7 +207,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/sources/:id/test-access', async (req, res) => {
+  app.post('/api/sources/:id/test-access', requireAdmin, async (req, res) => {
     const source = db.prepare('SELECT * FROM sources WHERE id = ?').get(req.params.id) as SourceRecord | undefined;
     if (!source) {
       return res.status(404).json({ error: 'Fonte não encontrada.' });
@@ -215,8 +239,8 @@ async function startServer() {
     });
   });
 
-  // ==================== SYNC ROUTES ====================
-  app.post('/api/drive/sync', (req, res) => {
+  // ==================== SYNC ROUTES (ADMIN) ====================
+  app.post('/api/drive/sync', requireAdmin, (req, res) => {
     const parsed = SyncRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Parâmetros inválidos.' });
@@ -236,7 +260,7 @@ async function startServer() {
     return res.status(202).json({ runIds });
   });
 
-  app.get('/api/drive/sync/:runId', (req, res) => {
+  app.get('/api/drive/sync/:runId', requireAdmin, (req, res) => {
     const run = db.prepare('SELECT * FROM sync_runs WHERE id = ?').get(req.params.runId);
     if (!run) {
       return res.status(404).json({ error: 'Execução de sincronização não encontrada.' });
@@ -245,7 +269,8 @@ async function startServer() {
   });
 
   // ==================== EXERCISES ROUTES ====================
-  app.get('/api/exercises', (req, res) => {
+  app.get('/api/exercises', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid ?? '';
     const parsedQuery = ExercisesQuerySchema.safeParse(req.query);
     if (!parsedQuery.success) {
       return res.status(400).json({ error: 'Filtros de consulta inválidos.' });
@@ -262,11 +287,21 @@ async function startServer() {
       availability,
       validation_status: validationStatus,
       source_id: sourceId,
+      include_duplicates: includeDuplicates,
+      favorites_only: favoritesOnly,
       sort,
     } = parsedQuery.data;
 
     let where = 'WHERE 1=1';
     const params: unknown[] = [];
+
+    if (includeDuplicates !== 'true') {
+      where += ' AND e.duplicate_of IS NULL';
+    }
+
+    if (favoritesOnly === 'true') {
+      where += ' AND uf.exercise_id IS NOT NULL';
+    }
 
     if (availability === 'ativos') {
       where += " AND e.availability != 'removido'";
@@ -276,9 +311,10 @@ async function startServer() {
     }
 
     if (search) {
-      where += ' AND (e.name LIKE ? OR e.primary_muscle LIKE ? OR e.equipment LIKE ? OR e.category LIKE ? OR e.drive_path LIKE ?)';
+      where +=
+        " AND (e.name LIKE ? OR e.primary_muscle LIKE ? OR COALESCE(e.secondary_muscles, '') LIKE ? OR e.equipment LIKE ? OR e.category LIKE ? OR e.drive_path LIKE ?)";
       const term = `%${search}%`;
-      params.push(term, term, term, term, term);
+      params.push(term, term, term, term, term, term);
     }
     if (category !== 'Todos') {
       where += ' AND e.category = ?';
@@ -310,8 +346,13 @@ async function startServer() {
     }
 
     const totalRow = db
-      .prepare(`SELECT COUNT(*) as total FROM exercises e ${where}`)
-      .get(...params) as { total: number };
+      .prepare(
+        `SELECT COUNT(*) as total
+         FROM exercises e
+         LEFT JOIN user_favorites uf ON uf.exercise_id = e.id AND uf.user_id = ?
+         ${where}`
+      )
+      .get(uid, ...params) as { total: number };
 
     const offset = cursor ? Math.max(Number(cursor) || 0, 0) : 0;
     const orderBy =
@@ -321,19 +362,22 @@ async function startServer() {
 
     const rows = db
       .prepare(
-        `SELECT e.*, s.name as source_name
+        `SELECT e.*, s.name as source_name,
+                CASE WHEN uf.exercise_id IS NOT NULL THEN 1 ELSE 0 END as is_favorite
          FROM exercises e
          LEFT JOIN sources s ON s.id = e.source_id
+         LEFT JOIN user_favorites uf ON uf.exercise_id = e.id AND uf.user_id = ?
          ${where}
          ${orderBy}
          LIMIT ? OFFSET ?`
       )
-      .all(...params, limit + 1, offset) as Array<Record<string, unknown>>;
+      .all(uid, ...params, limit + 1, offset) as Array<Record<string, unknown>>;
 
     const hasMore = rows.length > limit;
     const items = (hasMore ? rows.slice(0, limit) : rows).map((ex) => ({
       ...ex,
       muscle_groups: typeof ex.muscle_groups === 'string' ? JSON.parse(ex.muscle_groups) : [],
+      is_favorite: ex.is_favorite === 1,
     }));
 
     return res.json({
@@ -362,13 +406,14 @@ async function startServer() {
   });
 
   app.get('/api/exercises/stats', (_req, res) => {
-    const totalExercises = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido'").get() as { c: number }).c;
-    const videoCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND media_type = 'video'").get() as { c: number }).c;
-    const imageCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND media_type = 'image'").get() as { c: number }).c;
-    const pendingIdentification = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND identification_status = 'Aguardando identificação'").get() as { c: number }).c;
-    const lowConfidenceCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND identification_status = 'Identificado pela IA (baixa confiança)'").get() as { c: number }).c;
-    const pendingValidation = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND validation_status = 'Aguardando validação'").get() as { c: number }).c;
-    const validatedCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND validation_status = 'Validado'").get() as { c: number }).c;
+    const totalExercises = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL").get() as { c: number }).c;
+    const videoCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND media_type = 'video'").get() as { c: number }).c;
+    const imageCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND media_type = 'image'").get() as { c: number }).c;
+    const pdfCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND media_type = 'pdf'").get() as { c: number }).c;
+    const pendingIdentification = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND identification_status = 'Aguardando identificação'").get() as { c: number }).c;
+    const lowConfidenceCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND identification_status = 'Identificado pela IA (baixa confiança)'").get() as { c: number }).c;
+    const pendingValidation = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND validation_status = 'Aguardando validação'").get() as { c: number }).c;
+    const validatedCount = (db.prepare("SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND duplicate_of IS NULL AND validation_status = 'Validado'").get() as { c: number }).c;
     const connectedSources = (db.prepare("SELECT COUNT(*) as c FROM sources WHERE active = 1 AND status IN ('Conectado', 'Sincronizado')").get() as { c: number }).c;
     const sourceCount = (db.prepare('SELECT COUNT(*) as c FROM sources WHERE active = 1').get() as { c: number }).c;
 
@@ -376,6 +421,7 @@ async function startServer() {
       totalExercises,
       videoCount,
       imageCount,
+      pdfCount,
       pendingIdentification,
       lowConfidenceCount,
       pendingValidation,
@@ -385,7 +431,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/exercises/:id/validate', (req, res) => {
+  app.post('/api/exercises/:id/validate', requireAdmin, (req, res) => {
     const parsed = ValidateExerciseSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Status de validação inválido.' });
@@ -398,7 +444,7 @@ async function startServer() {
     return res.json({ success: true });
   });
 
-  app.put('/api/exercises/:id', (req, res) => {
+  app.put('/api/exercises/:id', requireAdmin, (req, res) => {
     const parsed = UpdateExerciseSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Dados inválidos.', details: parsed.error.flatten() });
@@ -442,7 +488,7 @@ async function startServer() {
   });
 
   // ==================== AI ROUTES ====================
-  app.post('/api/ai/identify-batch', async (req, res) => {
+  app.post('/api/ai/identify-batch', requireAdmin, async (req, res) => {
     const parsed = IdentifyBatchSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return res.status(400).json({ error: 'Parâmetros inválidos.' });
@@ -470,9 +516,14 @@ async function startServer() {
     }
   });
 
-  // ==================== WORKOUTS ROUTES ====================
-  app.get('/api/workouts', (_req, res) => {
-    const workouts = db.prepare('SELECT * FROM workouts ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
+  // ==================== WORKOUTS ROUTES (SCOPED BY USER) ====================
+  app.get('/api/workouts', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
+    const workouts = db
+      .prepare('SELECT * FROM workouts WHERE user_id = ? ORDER BY created_at DESC')
+      .all(uid) as Array<Record<string, unknown>>;
     const itemsStmt = db.prepare(
       `SELECT we.*, e.name, e.category, e.primary_muscle, e.equipment, e.media_type, e.drive_file_id, e.availability, e.public_link
        FROM workout_exercises we
@@ -484,17 +535,21 @@ async function startServer() {
       ...w,
       exercises: itemsStmt.all(w.id),
     }));
-    res.json(full);
+    return res.json(full);
   });
 
-  app.post('/api/workouts', (req, res) => {
+  app.post('/api/workouts', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
     const parsed = CreateWorkoutSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Nome da ficha é obrigatório.' });
     }
     const id = 'w_' + crypto.randomUUID().slice(0, 8);
-    db.prepare('INSERT INTO workouts (id, name, description) VALUES (?, ?, ?)').run(
+    db.prepare('INSERT INTO workouts (id, user_id, name, description) VALUES (?, ?, ?, ?)').run(
       id,
+      uid,
       parsed.data.name,
       parsed.data.description ?? ''
     );
@@ -502,12 +557,15 @@ async function startServer() {
     return res.status(201).json({ success: true, id });
   });
 
-  app.post('/api/workouts/:id/exercises', (req, res) => {
+  app.post('/api/workouts/:id/exercises', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
     const parsed = AddWorkoutExerciseSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Parâmetros inválidos.', details: parsed.error.flatten() });
     }
-    const workoutExists = db.prepare('SELECT id FROM workouts WHERE id = ?').get(req.params.id);
+    const workoutExists = db.prepare('SELECT id FROM workouts WHERE id = ? AND user_id = ?').get(req.params.id, uid);
     if (!workoutExists) return res.status(404).json({ error: 'Ficha de treino não encontrada.' });
 
     const exExists = db.prepare('SELECT id FROM exercises WHERE id = ?').get(parsed.data.exercise_id);
@@ -537,11 +595,17 @@ async function startServer() {
     return res.status(201).json({ success: true, id });
   });
 
-  app.put('/api/workouts/:workoutId/exercises/:itemId', (req, res) => {
+  app.put('/api/workouts/:workoutId/exercises/:itemId', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
     const parsed = UpdateWorkoutExerciseSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Parâmetros inválidos.' });
     }
+    const owner = db.prepare('SELECT id FROM workouts WHERE id = ? AND user_id = ?').get(req.params.workoutId, uid);
+    if (!owner) return res.status(404).json({ error: 'Ficha não encontrada.' });
+
     const d = parsed.data;
     const result = db
       .prepare(
@@ -565,11 +629,17 @@ async function startServer() {
     return res.json({ success: true });
   });
 
-  app.put('/api/workouts/:workoutId/reorder', (req, res) => {
+  app.put('/api/workouts/:workoutId/reorder', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
     const parsed = ReorderWorkoutSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Lista de ordenação inválida.' });
     }
+    const owner = db.prepare('SELECT id FROM workouts WHERE id = ? AND user_id = ?').get(req.params.workoutId, uid);
+    if (!owner) return res.status(404).json({ error: 'Ficha não encontrada.' });
+
     const stmt = db.prepare('UPDATE workout_exercises SET order_index = ? WHERE id = ? AND workout_id = ?');
     const tx = db.transaction((ids: string[]) => {
       ids.forEach((itemId, idx) => stmt.run(idx, itemId, req.params.workoutId));
@@ -579,7 +649,13 @@ async function startServer() {
     return res.json({ success: true });
   });
 
-  app.delete('/api/workouts/:workoutId/exercises/:itemId', (req, res) => {
+  app.delete('/api/workouts/:workoutId/exercises/:itemId', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
+    const owner = db.prepare('SELECT id FROM workouts WHERE id = ? AND user_id = ?').get(req.params.workoutId, uid);
+    if (!owner) return res.status(404).json({ error: 'Ficha não encontrada.' });
+
     const result = db
       .prepare('DELETE FROM workout_exercises WHERE id = ? AND workout_id = ?')
       .run(req.params.itemId, req.params.workoutId);
@@ -588,22 +664,25 @@ async function startServer() {
     return res.json({ success: true });
   });
 
-  app.delete('/api/workouts/:id', (req, res) => {
-    const result = db.prepare('DELETE FROM workouts WHERE id = ?').run(req.params.id);
+  app.delete('/api/workouts/:id', (req: AuthenticatedRequest, res) => {
+    const uid = req.user?.uid;
+    if (!uid) return res.status(401).json({ error: 'Não autenticado.' });
+
+    const result = db.prepare('DELETE FROM workouts WHERE id = ? AND user_id = ?').run(req.params.id, uid);
     if (result.changes === 0) return res.status(404).json({ error: 'Ficha não encontrada.' });
     writeAutoBackup(db);
     return res.json({ success: true });
   });
 
-  // ==================== BACKUP ROUTES ====================
-  app.get('/api/backup/export', (_req, res) => {
+  // ==================== BACKUP ROUTES (ADMIN) ====================
+  app.get('/api/backup/export', requireAdmin, (_req, res) => {
     const payload = buildBackupPayload(db);
     res.setHeader('Content-Disposition', 'attachment; filename="biblioteca-exercicios-backup.json"');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     return res.send(JSON.stringify(payload, null, 2));
   });
 
-  app.post('/api/backup/import', (req, res) => {
+  app.post('/api/backup/import', requireAdmin, (req, res) => {
     const parsed = BackupPayloadSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Arquivo de backup JSON inválido.', details: parsed.error.flatten() });
@@ -612,10 +691,13 @@ async function startServer() {
     return res.json({ success: true, ...summary });
   });
 
+  // ==================== V2 ROUTES (HOME, BY ID, FAVORITES, SESSIONS, PROGRESS, ADMIN USERS) ====================
+  app.use('/api', createV2Router(db));
+
   // Vite middleware for dev, static dist for prod
-  if (process.env.NODE_ENV !== 'production') {
+  if (config.nodeEnv !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: process.env.DISABLE_HMR !== 'true' },
+      server: { middlewareMode: true, hmr: !config.disableHmr },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -626,9 +708,8 @@ async function startServer() {
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}`);
+  app.listen(config.port, () => {
+    console.log(`Server running on http://localhost:${config.port}`);
   });
 }
 

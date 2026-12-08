@@ -8,6 +8,7 @@ import {
   type DriveFile,
   type FolderAccessResult,
 } from './client';
+import { cleanName, displayExerciseName, isGenericName, suggestCategoryFromPath } from './naming';
 import { setAppMeta } from '../db/backup';
 
 export interface SourceRecord {
@@ -19,7 +20,10 @@ export interface SourceRecord {
 
 export interface SyncDeps {
   checkFolderAccess?: (folderId: string) => Promise<FolderAccessResult>;
-  walkMedia?: (rootId: string) => AsyncGenerator<DriveFile & { path: string }>;
+  walkMedia?: (
+    rootId: string,
+    onFolderVisited?: (foldersVisited: number, folderPath: string) => void
+  ) => AsyncGenerator<DriveFile & { path: string }>;
 }
 
 export function startSync(db: Database.Database, source: SourceRecord, deps?: SyncDeps): string {
@@ -37,7 +41,7 @@ export async function runSync(
 ) {
   const checkAccess = deps.checkFolderAccess ?? defaultCheckFolderAccess;
   const walk = deps.walkMedia ?? defaultWalkMedia;
-  const counters = { total: 0, novos: 0, alterados: 0, removidos: 0 };
+  const counters = { total: 0, foldersRead: 0, novos: 0, alterados: 0, removidos: 0 };
 
   try {
     const access = await checkAccess(source.folder_id);
@@ -60,18 +64,31 @@ export async function runSync(
       `SELECT id, drive_md5, drive_modified_time, availability, public_link FROM exercises WHERE drive_file_id = ?`
     );
 
+    const findDuplicateByMd5 = db.prepare(
+      `SELECT id FROM exercises
+       WHERE source_id = ? AND drive_md5 = ? AND availability != 'removido' AND duplicate_of IS NULL
+       LIMIT 1`
+    );
+
+    const findCandidatesInPath = db.prepare(
+      `SELECT id, name, original_filename FROM exercises
+       WHERE source_id = ? AND COALESCE(drive_path, '') = ? AND availability != 'removido' AND duplicate_of IS NULL`
+    );
+
     const insert = db.prepare(`
       INSERT INTO exercises (
         id, name, slug, category, primary_muscle, equipment, media_type,
         drive_file_id, drive_file_url, source_id, drive_md5, drive_size,
         drive_modified_time, drive_mime_type, drive_path, duration_ms,
-        width, height, public_link, availability, last_seen_run,
+        width, height, public_link, original_filename, duplicate_of,
+        availability, last_seen_run,
         identification_status, validation_status, ai_confidence
       ) VALUES (
-        @id, @name, @slug, 'Não classificado', 'Não identificado', 'Não identificado', @media_type,
+        @id, @name, @slug, @category, 'Não identificado', 'Não identificado', @media_type,
         @drive_file_id, @drive_file_url, @source_id, @md5, @size,
         @modified, @mime, @path, @duration,
-        @width, @height, @publicLink, 'disponivel', @run,
+        @width, @height, @publicLink, @originalFilename, @duplicateOf,
+        'disponivel', @run,
         'Aguardando identificação', 'Aguardando validação', 0
       )
     `);
@@ -91,6 +108,7 @@ export async function runSync(
         width = @width,
         height = @height,
         public_link = @publicLink,
+        original_filename = @originalFilename,
         availability = 'alterado',
         last_seen_run = @run,
         identification_status = CASE
@@ -124,27 +142,55 @@ export async function runSync(
           width: f.videoMediaMetadata?.width ?? f.imageMediaMetadata?.width ?? null,
           height: f.videoMediaMetadata?.height ?? f.imageMediaMetadata?.height ?? null,
           publicLink: isPublicLink(f) ? 1 : 0,
+          originalFilename: f.name,
           run: runId,
         };
 
         if (!row) {
-          const cleanName = f.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || f.name;
+          const displayName = displayExerciseName(f.name) || f.name;
           const slug =
-            cleanName
+            displayName
               .toLowerCase()
               .normalize('NFD')
               .replace(/[\u0300-\u036f]/g, '')
               .replace(/[^a-z0-9]+/g, '-')
               .replace(/^-|-$/g, '') || 'exercicio';
 
+          let duplicateOf: string | null = null;
+          if (meta.md5) {
+            const byMd5 = findDuplicateByMd5.get(source.id, meta.md5) as { id: string } | undefined;
+            if (byMd5) duplicateOf = byMd5.id;
+          }
+          if (!duplicateOf && !isGenericName(f.name)) {
+            const targetClean = cleanName(f.name).toLowerCase();
+            if (targetClean) {
+              const siblings = findCandidatesInPath.all(source.id, meta.path || '') as Array<{
+                id: string;
+                name: string;
+                original_filename: string | null;
+              }>;
+              const match = siblings.find(
+                (s) => cleanName(s.original_filename || s.name).toLowerCase() === targetClean
+              );
+              if (match) duplicateOf = match.id;
+            }
+          }
+
           insert.run({
             id: crypto.randomUUID(),
-            name: cleanName,
+            name: displayName,
             slug,
-            media_type: f.mimeType.startsWith('image/') ? 'image' : 'video',
+            category: suggestCategoryFromPath(f.path) || 'Não classificado',
+            media_type:
+              f.mimeType === 'application/pdf'
+                ? 'pdf'
+                : f.mimeType.startsWith('image/')
+                ? 'image'
+                : 'video',
             drive_file_id: f.id,
             drive_file_url: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`,
             source_id: source.id,
+            duplicateOf,
             ...meta,
           });
           counters.novos++;
@@ -157,12 +203,20 @@ export async function runSync(
       }
     });
 
-    for await (const f of walk(source.folder_id)) {
+    const updateProgressStmt = db.prepare(
+      `UPDATE sync_runs SET total = ?, folders_read = ? WHERE id = ?`
+    );
+
+    for await (const f of walk(source.folder_id, (foldersVisited) => {
+      counters.foldersRead = foldersVisited;
+      updateProgressStmt.run(counters.total, counters.foldersRead, runId);
+    })) {
       counters.total++;
       batch.push(f);
       if (batch.length >= 200) {
         flush(batch);
         batch = [];
+        updateProgressStmt.run(counters.total, counters.foldersRead, runId);
       }
     }
     if (batch.length > 0) flush(batch);
@@ -175,6 +229,8 @@ export async function runSync(
       )
       .run(source.id, runId);
     counters.removidos = removed.changes;
+
+    const finalFoldersRead = counters.foldersRead > 0 ? counters.foldersRead : counters.total > 0 ? 1 : 0;
 
     db.prepare(
       `UPDATE sources SET
@@ -189,10 +245,10 @@ export async function runSync(
     db.prepare(
       `UPDATE sync_runs SET
          status = 'concluido',
-         total = ?, novos = ?, alterados = ?, removidos = ?,
+         total = ?, folders_read = ?, novos = ?, alterados = ?, removidos = ?,
          finished_at = CURRENT_TIMESTAMP
        WHERE id = ?`
-    ).run(counters.total, counters.novos, counters.alterados, counters.removidos, runId);
+    ).run(counters.total, finalFoldersRead, counters.novos, counters.alterados, counters.removidos, runId);
 
     setAppMeta(db, 'drive_last_quota_error', null);
   } catch (e: unknown) {
@@ -204,9 +260,17 @@ export async function runSync(
     db.prepare(
       `UPDATE sync_runs SET
          status = 'erro', error = ?,
-         total = ?, novos = ?, alterados = ?, removidos = ?,
+         total = ?, folders_read = ?, novos = ?, alterados = ?, removidos = ?,
          finished_at = CURRENT_TIMESTAMP
        WHERE id = ?`
-    ).run(errMsg, counters.total, counters.novos, counters.alterados, counters.removidos, runId);
+    ).run(
+      errMsg,
+      counters.total,
+      counters.foldersRead,
+      counters.novos,
+      counters.alterados,
+      counters.removidos,
+      runId
+    );
   }
 }

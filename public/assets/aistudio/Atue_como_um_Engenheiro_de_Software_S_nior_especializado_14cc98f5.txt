@@ -1,0 +1,39 @@
+Atue como um Engenheiro de Software Sênior especializado em TypeScript, Node.js/Express, React e integração com a API do Google Drive.
+
+Preciso atualizar este projeto ("Biblioteca Inteligente de Exercícios") para garantir que o sistema consiga ler, listar e reproduzir todos os arquivos de mídia (imagens, vídeos e PDFs) dentro de pastas e subpastas do Google Drive, resolvendo também o aviso de configuração de credenciais (`GOOGLE_API_KEY` ou `GOOGLE_SERVICE_ACCOUNT_JSON_B64`).
+
+### Requisitos Técnicos da Atualização:
+
+1. **Autenticação Flexível com Google Drive (`server/drive/client.ts`):**
+   - Implemente uma função `getDriveClient()` que suporte automaticamente:
+     - **Prioridade 1:** `process.env.GOOGLE_SERVICE_ACCOUNT_JSON_B64` (decodificando o Base64 para JSON, validando `client_email` e `private_key` e autenticando via `google.auth.GoogleAuth` com escopo `https://googleapis.com`).
+     - **Prioridade 2:** `process.env.GOOGLE_API_KEY` (autenticando via `google.drive({ version: 'v3', auth: apiKey })` para pastas públicas).
+     - **Fallback:** Caso nenhuma esteja configurada, retorne uma mensagem de erro clara orientando configurar `GOOGLE_API_KEY` ou `GOOGLE_SERVICE_ACCOUNT_JSON_B64`.
+   - Crie uma rota de diagnóstico (`GET /api/drive/status`) que informe ao frontend se o backend está autenticado (sem expor as chaves) e qual método está ativo (`service_account`, `api_key` ou `unconfigured`).
+
+2. **Leitura Recursiva de Pastas e Subpastas (`server/drive/client.ts` e `server/drive/sync.ts`):**
+   - Crie a função `extractFolderId(input: string)` para aceitar tanto o ID puro quanto a URL completa da pasta do Google Drive.
+   - Implemente `listFilesInFolderRecursive(drive, rootFolderId, currentPath)` utilizando `drive.files.list` com:
+     - Paginação completa via `nextPageToken`.
+     - Suporte a Drives Compartilhados (`supportsAllDrives: true`, `includeItemsFromAllDrives: true`).
+     - Resolução de atalhos (`application/vnd.google-apps.shortcut` usando `shortcutDetails.targetId` e `targetMimeType`).
+     - Varredura recursiva em todas as subpastas (`application/vnd.google-apps.folder`), preservando a hierarquia em `folderPath` (ex.: `Treino A/Peito`).
+     - Filtro para aceitar arquivos `image/*`, `video/*` e `application/pdf`.
+   - Durante a sincronização (`server/drive/sync.ts`), utilize o `folderPath` junto com o nome do arquivo como contexto extra para o classificador de IA (`server/ai/classifier.ts`) categorizar corretamente o grupo muscular e o exercício.
+
+3. **Streaming de Mídia com Suporte a Mobile (`server/routes/media.ts`):**
+   - Atualize a rota `GET /api/media/:fileId` para fazer streaming direto da API do Drive (`alt: 'media'`, `responseType: 'stream'`) sem carregar o arquivo inteiro na memória do servidor.
+   - Adicione suporte obrigatório ao cabeçalho HTTP `Range` (`206 Partial Content`, `Content-Range`, `Accept-Ranges: bytes`) para que vídeos funcionem perfeitamente no player mobile (permitindo avançar e retroceder a barra de tempo).
+   - Configure `Content-Disposition: inline` e `Content-Type` corretos para exibição fluida de PDFs e imagens.
+
+4. **Interface e Feedback ao Usuário (`src/components/SourcesTab.tsx`):**
+   - Consulte `GET /api/drive/status` ao abrir a aba de Fontes.
+   - Se o servidor estiver sem credenciais (`unconfigured`), exiba um banner claro com instruções rápidas de como configurar `GOOGLE_API_KEY` (pastas públicas) ou `GOOGLE_SERVICE_ACCOUNT_JSON_B64` (pastas privadas, exibindo o passo de compartilhar a pasta com o `client_email`).
+   - Permita colar o link completo da pasta do Google Drive no campo de adicionar fonte e exiba o progresso da sincronização (quantidade de pastas lidas e arquivos encontrados).
+
+5. **Segurança e Variáveis de Ambiente (`.env.example`):**
+   - Atualize o `.env.example` documentando claramente `GOOGLE_API_KEY` e `GOOGLE_SERVICE_ACCOUNT_JSON_B64`.
+   - Garanta que nenhuma chave real fique hardcoded no código-fonte.
+
+### Entregáveis:
+Gere os arquivos completos e atualizados (`server/drive/client.ts`, `server/drive/sync.ts`, `server/routes/media.ts`, `src/components/SourcesTab.tsx` e `.env.example`), mantendo compatibilidade total com o banco de dados, autenticação Firebase e estrutura existente no projeto.
