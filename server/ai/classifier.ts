@@ -4,7 +4,8 @@ import path from 'path';
 import type Database from 'better-sqlite3';
 import { GoogleGenAI, Type } from '@google/genai';
 import { THUMB_CACHE_DIR } from '../db';
-import { getDriveFileThumbnailLink, driveToken } from '../drive/client';
+import { setAppMeta } from '../db/backup';
+import { getDriveFileThumbnailLink, fetchDriveThumbnail } from '../drive/client';
 
 const EXERCISE_SCHEMA = {
   type: Type.OBJECT,
@@ -54,6 +55,15 @@ function getModelName(): string {
   return process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 }
 
+function shouldClassifyWithImage(): boolean {
+  return process.env.CLASSIFY_WITH_IMAGE?.trim().toLowerCase() === 'true';
+}
+
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(msg);
+}
+
 function makeSlug(name: string): string {
   return (
     name
@@ -73,7 +83,8 @@ async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
     } catch (err) {
       lastErr = err;
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, attempt * 1200));
+        const delayMs = 1000 * Math.pow(2, attempt - 1);
+        await new Promise((r) => setTimeout(r, delayMs));
       }
     }
   }
@@ -123,7 +134,10 @@ export async function classifyExercise(
   };
 }
 
-async function loadThumbForAi(driveFileId: string, driveMd5: string | null): Promise<{ mime: string; b64: string } | undefined> {
+async function loadThumbForAi(
+  driveFileId: string,
+  driveMd5: string | null
+): Promise<{ mime: string; b64: string } | undefined> {
   const cacheKey = (driveMd5 || driveFileId).replace(/[^a-zA-Z0-9_-]/g, '_');
   const cachedPath = path.join(THUMB_CACHE_DIR, `${cacheKey}.jpg`);
   if (fs.existsSync(cachedPath)) {
@@ -136,8 +150,7 @@ async function loadThumbForAi(driveFileId: string, driveMd5: string | null): Pro
   try {
     const link = await getDriveFileThumbnailLink(driveFileId);
     if (link) {
-      const token = await driveToken().catch(() => null);
-      const res = await fetch(link, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
+      const res = await fetchDriveThumbnail(link);
       if (res.ok) {
         const buf = Buffer.from(await res.arrayBuffer());
         const mime = res.headers.get('content-type') || 'image/jpeg';
@@ -181,22 +194,24 @@ export async function processIdentificationBatch(
   }>;
 
   if (items.length === 0) {
-    return { processed: 0, identified: 0, lowConfidence: 0, errors: 0 };
+    return { processed: 0, identified: 0, lowConfidence: 0, errors: 0, quotaExceeded: false };
   }
 
+  const useImage = shouldClassifyWithImage();
   let identified = 0;
   let lowConfidence = 0;
   let errors = 0;
+  let quotaExceeded = false;
 
-  // Max 3 concurrent Gemini requests per batch
-  const concurrency = 3;
+  // Max 2 concurrent Gemini requests per batch to respect free-tier limits
+  const concurrency = 2;
   let idx = 0;
 
   const worker = async () => {
-    while (idx < items.length) {
+    while (idx < items.length && !quotaExceeded) {
       const current = items[idx++];
       try {
-        const thumb = await loadThumbForAi(current.drive_file_id, current.drive_md5);
+        const thumb = useImage ? await loadThumbForAi(current.drive_file_id, current.drive_md5) : undefined;
         const result = await classifyExercise(current.name, current.drive_path || '', thumb);
         const confidence = Math.min(Math.max(Number(result.confidence ?? 0), 0), 1);
         const status =
@@ -244,7 +259,17 @@ export async function processIdentificationBatch(
 
         if (confidence < 0.6) lowConfidence++;
         else identified++;
-      } catch {
+      } catch (err) {
+        if (isQuotaError(err)) {
+          quotaExceeded = true;
+          // Keep item in 'Aguardando identificação' so it resumes cleanly later
+          setAppMeta(
+            db,
+            'gemini_last_quota_error',
+            'Cota do Gemini atingida. Os itens restantes permanecem em Aguardando identificação.'
+          );
+          break;
+        }
         errors++;
         db.prepare(`UPDATE exercises SET identification_status = 'Erro de processamento' WHERE id = ?`).run(
           current.id
@@ -255,47 +280,131 @@ export async function processIdentificationBatch(
 
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
 
-  return { processed: items.length, identified, lowConfidence, errors };
+  if (!quotaExceeded && (identified > 0 || lowConfidence > 0)) {
+    setAppMeta(db, 'gemini_last_quota_error', null);
+  }
+
+  return {
+    processed: identified + lowConfidence + errors,
+    identified,
+    lowConfidence,
+    errors,
+    quotaExceeded,
+    message: quotaExceeded
+      ? 'Cota do Gemini atingida. Os itens restantes permanecem em Aguardando identificação para retomar depois.'
+      : undefined,
+  };
 }
 
-export async function smartSearchExercises(db: Database.Database, query: string) {
-  const allExercises = db
+export function selectSmartSearchCandidates(db: Database.Database, query: string): Array<Record<string, unknown>> {
+  const keywords = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/[%_]/g, ''))
+    .filter((w) => w.length >= 2)
+    .slice(0, 8);
+
+  const selectCols =
+    'id, name, category, primary_muscle, secondary_muscles, equipment, movement_pattern, description';
+
+  if (keywords.length > 0) {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    for (const kw of keywords) {
+      const term = `%${kw}%`;
+      clauses.push(
+        '(LOWER(name) LIKE ? OR LOWER(category) LIKE ? OR LOWER(primary_muscle) LIKE ? OR LOWER(COALESCE(secondary_muscles, \'\')) LIKE ? OR LOWER(equipment) LIKE ? OR LOWER(COALESCE(movement_pattern, \'\')) LIKE ? OR LOWER(COALESCE(description, \'\')) LIKE ? OR LOWER(COALESCE(drive_path, \'\')) LIKE ?)'
+      );
+      params.push(term, term, term, term, term, term, term, term);
+    }
+
+    const filtered = db
+      .prepare(
+        `SELECT ${selectCols}
+         FROM exercises
+         WHERE availability != 'removido' AND (${clauses.join(' OR ')})
+         ORDER BY updated_at DESC
+         LIMIT 100`
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+
+    if (filtered.length > 0) {
+      return filtered;
+    }
+  }
+
+  return db
     .prepare(
-      `SELECT id, name, category, primary_muscle, secondary_muscles, equipment, movement_pattern, description
+      `SELECT ${selectCols}
        FROM exercises
        WHERE availability != 'removido'
-       LIMIT 300`
+       ORDER BY updated_at DESC
+       LIMIT 100`
     )
-    .all();
+    .all() as Array<Record<string, unknown>>;
+}
 
-  if (allExercises.length === 0) {
+export async function smartSearchExercises(
+  db: Database.Database,
+  query: string,
+  aiOverride?: { models: { generateContent: (args: unknown) => Promise<{ text?: string }> } }
+) {
+  const trimmedQuery = query.trim().slice(0, 300);
+  if (!trimmedQuery) {
     return {
       matchingIds: [] as string[],
-      explanation: 'Nenhum exercício catalogado no momento.',
+      explanation: 'Informe um termo para busca inteligente.',
+      quotaExceeded: false,
     };
   }
 
-  const ai = getAiClient();
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model: getModelName(),
-      contents: `Com base na consulta: "${query}", selecione dentre a lista de exercícios os IDs que correspondem à intenção de treino (músculo, equipamento, movimento ou padrão). Retorne JSON com matchingIds e explanation em português do Brasil. Lista: ${JSON.stringify(allExercises)}`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            matchingIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-            explanation: { type: Type.STRING },
-          },
-          required: ['matchingIds', 'explanation'],
-        },
-      },
-    })
-  );
+  const candidates = selectSmartSearchCandidates(db, trimmedQuery);
 
-  return JSON.parse(response.text ?? '{"matchingIds":[],"explanation":""}') as {
-    matchingIds: string[];
-    explanation: string;
-  };
+  if (candidates.length === 0) {
+    return {
+      matchingIds: [] as string[],
+      explanation: 'Nenhum exercício catalogado no momento.',
+      quotaExceeded: false,
+    };
+  }
+
+  try {
+    const ai = aiOverride ?? getAiClient();
+    const response = await withRetry(() =>
+      ai.models.generateContent({
+        model: getModelName(),
+        contents: `Com base na consulta: "${trimmedQuery}", selecione dentre a lista de exercícios os IDs que correspondem à intenção de treino (músculo, equipamento, movimento ou padrão). Retorne JSON com matchingIds e explanation em português do Brasil. Lista: ${JSON.stringify(candidates)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matchingIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+              explanation: { type: Type.STRING },
+            },
+            required: ['matchingIds', 'explanation'],
+          },
+        },
+      })
+    );
+
+    setAppMeta(db, 'gemini_last_quota_error', null);
+    const parsed = JSON.parse(response.text ?? '{"matchingIds":[],"explanation":""}') as {
+      matchingIds: string[];
+      explanation: string;
+    };
+    return { ...parsed, quotaExceeded: false };
+  } catch (err) {
+    if (isQuotaError(err)) {
+      const msg = 'Cota do Gemini atingida. Use a busca normal enquanto a cota é restabelecida.';
+      setAppMeta(db, 'gemini_last_quota_error', msg);
+      return {
+        matchingIds: [] as string[],
+        explanation: msg,
+        quotaExceeded: true,
+      };
+    }
+    throw err;
+  }
 }

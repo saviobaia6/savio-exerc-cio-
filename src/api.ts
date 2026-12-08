@@ -189,6 +189,8 @@ export const api = {
     identified: number;
     lowConfidence: number;
     errors: number;
+    quotaExceeded?: boolean;
+    message?: string;
   }> {
     return authFetch('/api/ai/identify-batch', {
       method: 'POST',
@@ -196,7 +198,7 @@ export const api = {
     });
   },
 
-  smartSearch(query: string): Promise<{ matchingIds: string[]; explanation: string }> {
+  smartSearch(query: string): Promise<{ matchingIds: string[]; explanation: string; quotaExceeded?: boolean }> {
     return authFetch('/api/ai/smart-search', {
       method: 'POST',
       body: JSON.stringify({ query }),
@@ -251,6 +253,23 @@ export const api = {
   deleteWorkout(workoutId: string): Promise<{ success: boolean }> {
     return authFetch(`/api/workouts/${encodeURIComponent(workoutId)}`, {
       method: 'DELETE',
+    });
+  },
+
+  exportBackup(): Promise<unknown> {
+    return authFetch<unknown>('/api/backup/export');
+  },
+
+  importBackup(payload: unknown): Promise<{
+    success: boolean;
+    sourcesRestored: number;
+    exercisesUpdated: number;
+    workoutsRestored: number;
+    workoutItemsRestored: number;
+  }> {
+    return authFetch('/api/backup/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 };

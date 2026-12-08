@@ -11,11 +11,12 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Exercise, Workout, WorkoutExercise } from '../types';
+import type { Exercise, MediaMode, Workout, WorkoutExercise } from '../types';
 import { ExerciseMedia } from './ExerciseMedia';
 
 interface WorkoutsTabProps {
   workouts: Workout[];
+  mediaMode: MediaMode;
   onRefreshAll: () => Promise<void> | void;
   onSelectExerciseById: (exerciseId: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -23,6 +24,7 @@ interface WorkoutsTabProps {
 
 export function WorkoutsTab({
   workouts,
+  mediaMode,
   onRefreshAll,
   onSelectExerciseById,
   onNotify,
@@ -295,6 +297,8 @@ export function WorkoutsTab({
                             alt={item.name}
                             mode="thumb"
                             availability={item.availability}
+                            mediaMode={mediaMode}
+                            publicLink={item.public_link}
                             className="w-full h-full"
                           />
                         </button>
@@ -482,6 +486,8 @@ export function WorkoutsTab({
                         alt={ex.name}
                         mode="thumb"
                         availability={ex.availability}
+                        mediaMode={mediaMode}
+                        publicLink={ex.public_link}
                         className="w-full h-full"
                       />
                     </div>

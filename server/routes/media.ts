@@ -6,7 +6,8 @@ import { Readable } from 'stream';
 import { Router, type Request, type Response } from 'express';
 import sharp from 'sharp';
 import { db, THUMB_CACHE_DIR, MEDIA_CACHE_DIR } from '../db';
-import { openMedia, getDriveFileThumbnailLink, driveToken } from '../drive/client';
+import { setAppMeta } from '../db/backup';
+import { openMedia, getDriveFileThumbnailLink, fetchDriveThumbnail } from '../drive/client';
 import { requireMediaAuth } from '../middleware/auth';
 
 const execFileAsync = promisify(execFile);
@@ -30,6 +31,47 @@ function safeCacheKey(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
+export function getMaxMediaCacheBytes(): number {
+  const mb = Number(process.env.MEDIA_CACHE_MB);
+  const effectiveMb = Number.isFinite(mb) && mb > 0 ? mb : 200;
+  return effectiveMb * 1024 * 1024;
+}
+
+export function enforceMediaCacheLimit(dir: string = MEDIA_CACHE_DIR, maxBytes: number = getMaxMediaCacheBytes()): void {
+  try {
+    if (!fs.existsSync(dir)) return;
+    const entries = fs
+      .readdirSync(dir)
+      .map((name) => {
+        const full = path.join(dir, name);
+        try {
+          const st = fs.statSync(full);
+          return st.isFile() ? { full, size: st.size, mtimeMs: st.mtimeMs } : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter((x): x is { full: string; size: number; mtimeMs: number } => x !== null);
+
+    let total = entries.reduce((acc, e) => acc + e.size, 0);
+    if (total <= maxBytes) return;
+
+    // Sort oldest accessed/modified first (LRU eviction)
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const entry of entries) {
+      if (total <= maxBytes) break;
+      try {
+        fs.unlinkSync(entry.full);
+        total -= entry.size;
+      } catch {
+        // Ignore individual unlink failures
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
 export interface MediaHandlerDeps {
   database?: import('better-sqlite3').Database;
   openMediaFn?: typeof openMedia;
@@ -42,31 +84,49 @@ export function createMediaStreamHandler(deps: MediaHandlerDeps = {}) {
   return async (req: Request, res: Response) => {
     const fileId = String(req.params.fileId || '');
     const row = database
-      .prepare(`SELECT drive_mime_type, drive_md5 FROM exercises WHERE drive_file_id = ? AND availability != 'removido'`)
-      .get(fileId) as { drive_mime_type: string | null; drive_md5: string | null } | undefined;
+      .prepare(
+        `SELECT drive_mime_type, drive_md5, drive_size FROM exercises WHERE drive_file_id = ? AND availability != 'removido'`
+      )
+      .get(fileId) as { drive_mime_type: string | null; drive_md5: string | null; drive_size: number | null } | undefined;
 
     if (!row) {
       return res.status(404).json({ error: 'Mídia não encontrada no catálogo.' });
     }
 
-    // Check optional local disk cache first
     const cacheName = safeCacheKey(`${fileId}-${row.drive_md5 || 'nomd5'}`);
     const cachedFilePath = path.join(MEDIA_CACHE_DIR, cacheName);
     if (fs.existsSync(cachedFilePath)) {
+      try {
+        const now = new Date();
+        fs.utimesSync(cachedFilePath, now, now);
+      } catch {
+        // Ignore utimes failure
+      }
       if (row.drive_mime_type) {
         res.setHeader('Content-Type', row.drive_mime_type);
       }
+      res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'private, max-age=3600');
       return res.sendFile(cachedFilePath);
     }
 
     let upstream: globalThis.Response;
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
     try {
-      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
       upstream = await openMediaFn(fileId, rangeHeader);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao acessar Drive.';
-      return res.status(502).json({ error: msg });
+    } catch {
+      return res.status(502).json({ error: 'Erro temporário ao acessar mídia no Google Drive.' });
+    }
+
+    if (upstream.status === 403 || upstream.status === 429) {
+      const quotaMsg = 'Mídia temporariamente indisponível (limite do Google). Tente novamente mais tarde.';
+      try {
+        setAppMeta(database, 'drive_last_quota_error', `${quotaMsg} (HTTP ${upstream.status})`);
+      } catch {
+        // Ignore meta write error if test DB lacks table
+      }
+      res.setHeader('Retry-After', '60');
+      return res.status(429).json({ error: quotaMsg });
     }
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -91,6 +151,42 @@ export function createMediaStreamHandler(deps: MediaHandlerDeps = {}) {
     req.on('close', () => {
       body.destroy();
     });
+
+    // Optionally persist full non-ranged files <= 20MB to disk cache with LRU eviction
+    const contentLen = Number(upstream.headers.get('content-length') || row.drive_size || 0);
+    const shouldCache = !rangeHeader && upstream.status === 200 && contentLen > 0 && contentLen <= 20 * 1024 * 1024;
+    if (shouldCache) {
+      const tmpPath = `${cachedFilePath}.tmp-${Date.now()}`;
+      try {
+        const fileStream = fs.createWriteStream(tmpPath);
+        body.on('data', (chunk) => fileStream.write(chunk));
+        body.on('end', () => {
+          fileStream.end(() => {
+            try {
+              fs.renameSync(tmpPath, cachedFilePath);
+              enforceMediaCacheLimit();
+            } catch {
+              try {
+                fs.unlinkSync(tmpPath);
+              } catch {
+                // ignore
+              }
+            }
+          });
+        });
+        body.on('error', () => {
+          fileStream.destroy();
+          try {
+            fs.unlinkSync(tmpPath);
+          } catch {
+            // ignore
+          }
+        });
+      } catch {
+        // Proceed streaming without caching
+      }
+    }
+
     body.on('error', () => {
       if (!res.headersSent) res.status(502).end();
       else res.end();
@@ -118,7 +214,7 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
 
   if (fs.existsSync(thumbPath)) {
     res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=604800');
     return res.sendFile(thumbPath);
   }
 
@@ -127,24 +223,20 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
 
     if (row.media_type === 'image') {
       const imgRes = await openMedia(fileId);
-      if (imgRes.ok) {
+      if (imgRes.status === 403 || imgRes.status === 429) {
+        setAppMeta(db, 'drive_last_quota_error', `Limite do Google ao gerar miniatura (HTTP ${imgRes.status}).`);
+      } else if (imgRes.ok) {
         rawImgBuf = Buffer.from(await imgRes.arrayBuffer());
       }
     } else {
-      // Video: try official Drive thumbnailLink first
       const thumbLink = await getDriveFileThumbnailLink(fileId);
       if (thumbLink) {
-        const token = await driveToken().catch(() => null);
-        const tRes = await fetch(
-          thumbLink,
-          token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
-        );
+        const tRes = await fetchDriveThumbnail(thumbLink);
         if (tRes.ok) {
           rawImgBuf = Buffer.from(await tRes.arrayBuffer());
         }
       }
 
-      // Fallback: attempt ffmpeg 1-frame extraction if ffmpeg is installed
       if (!rawImgBuf) {
         try {
           const tempVideo = path.join(THUMB_CACHE_DIR, `${cacheKey}_tmp_vid`);
@@ -157,6 +249,8 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
               '1',
               '-i',
               tempVideo,
+              '-vf',
+              'scale=480:-2',
               '-frames:v',
               '1',
               '-q:v',
@@ -166,7 +260,7 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
             fs.unlinkSync(tempVideo);
             if (fs.existsSync(thumbPath)) {
               res.setHeader('Content-Type', 'image/jpeg');
-              res.setHeader('Cache-Control', 'private, max-age=86400');
+              res.setHeader('Cache-Control', 'private, max-age=604800');
               return res.sendFile(thumbPath);
             }
           }
@@ -184,7 +278,7 @@ mediaRouter.get('/thumb/:fileId', requireMediaAuth, async (req: Request, res: Re
 
       fs.writeFileSync(thumbPath, processed);
       res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('Cache-Control', 'private, max-age=604800');
       return res.send(processed);
     }
   } catch {

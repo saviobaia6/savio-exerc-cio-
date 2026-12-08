@@ -189,4 +189,16 @@ export function runMigrations(db: Database.Database) {
 
     db.pragma('user_version = 1');
   }
+
+  if (currentVersion < 2) {
+    addColumnIfMissing(db, 'exercises', 'public_link', 'INTEGER DEFAULT 0');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    db.pragma('user_version = 2');
+  }
 }

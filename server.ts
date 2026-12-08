@@ -6,7 +6,14 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { db } from './server/db';
-import { checkFolderAccess, extractFolderId, getServiceAccountInfo } from './server/drive/client';
+import {
+  BackupPayloadSchema,
+  buildBackupPayload,
+  getAppMeta,
+  restoreBackupPayload,
+  writeAutoBackup,
+} from './server/db/backup';
+import { checkFolderAccess, extractFolderId, getMediaMode, getServiceAccountInfo } from './server/drive/client';
 import { startSync, type SourceRecord } from './server/drive/sync';
 import { mediaRouter } from './server/routes/media';
 import { requireUser, signMediaParams, type AuthenticatedRequest } from './server/middleware/auth';
@@ -78,6 +85,21 @@ const ReorderWorkoutSchema = z.object({
   itemIds: z.array(z.string().trim().min(1)).min(1).max(500),
 });
 
+const ExercisesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(24),
+  cursor: z.string().trim().max(20).optional(),
+  search: z.string().trim().max(300).default(''),
+  category: z.string().trim().max(80).default('Todos'),
+  muscle: z.string().trim().max(120).default('Todos'),
+  equipment: z.string().trim().max(120).default('Todos'),
+  media_type: z.enum(['Todos', 'video', 'image']).default('Todos'),
+  drive_path: z.string().trim().max(300).default('Todos'),
+  availability: z.enum(['ativos', 'disponivel', 'alterado', 'removido', 'Todos']).default('ativos'),
+  validation_status: z.enum(['Todos', 'Validado', 'Rejeitado', 'Aguardando validação']).default('Todos'),
+  source_id: z.string().trim().max(80).default('Todos'),
+  sort: z.enum(['recent', 'confidence_asc']).default('recent'),
+});
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
@@ -95,16 +117,31 @@ async function startServer() {
     return res.json(signMediaParams(uid));
   });
 
-  // ==================== SOURCES ROUTES ====================
+  // ==================== SOURCES & LIMITS ROUTES ====================
   app.get('/api/sources', (req, res) => {
     const includeInactive = req.query.includeInactive === 'true';
     const query = includeInactive
       ? 'SELECT * FROM sources ORDER BY active DESC, created_at ASC'
       : 'SELECT * FROM sources WHERE active = 1 ORDER BY created_at ASC';
     const sources = db.prepare(query).all();
+    const pendingGeminiQuota = (
+      db
+        .prepare(
+          "SELECT COUNT(*) as c FROM exercises WHERE availability != 'removido' AND identification_status = 'Aguardando identificação'"
+        )
+        .get() as { c: number }
+    ).c;
+
     res.json({
       sources,
       serviceAccount: getServiceAccountInfo(),
+      mediaMode: getMediaMode(),
+      limits: {
+        driveQuotaError: getAppMeta(db, 'drive_last_quota_error'),
+        geminiQuotaError: getAppMeta(db, 'gemini_last_quota_error'),
+        pendingGeminiQuota,
+        lastBackupAt: getAppMeta(db, 'last_backup_at')?.value ?? null,
+      },
     });
   });
 
@@ -117,8 +154,8 @@ async function startServer() {
     let folderId: string;
     try {
       folderId = extractFolderId(parsed.data.url);
-    } catch (err: unknown) {
-      return res.status(400).json({ error: err instanceof Error ? err.message : 'ID de pasta inválido.' });
+    } catch {
+      return res.status(400).json({ error: 'URL ou ID de pasta do Google Drive inválido.' });
     }
 
     const access = await checkFolderAccess(folderId);
@@ -172,8 +209,7 @@ async function startServer() {
       access.message,
       source.id
     );
-    const httpCode = access.status === 'Sem permissão' ? 403 : 502;
-    return res.status(httpCode).json({
+    return res.status(access.httpStatus).json({
       status: access.status,
       message: access.message,
     });
@@ -210,18 +246,24 @@ async function startServer() {
 
   // ==================== EXERCISES ROUTES ====================
   app.get('/api/exercises', (req, res) => {
-    const limit = Math.min(Math.max(Number(req.query.limit) || 24, 1), 100);
-    const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : null;
-    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-    const category = typeof req.query.category === 'string' ? req.query.category : 'Todos';
-    const muscle = typeof req.query.muscle === 'string' ? req.query.muscle : 'Todos';
-    const equipment = typeof req.query.equipment === 'string' ? req.query.equipment : 'Todos';
-    const mediaType = typeof req.query.media_type === 'string' ? req.query.media_type : 'Todos';
-    const drivePath = typeof req.query.drive_path === 'string' ? req.query.drive_path : 'Todos';
-    const availability = typeof req.query.availability === 'string' ? req.query.availability : 'ativos';
-    const validationStatus = typeof req.query.validation_status === 'string' ? req.query.validation_status : 'Todos';
-    const sourceId = typeof req.query.source_id === 'string' ? req.query.source_id : 'Todos';
-    const sort = typeof req.query.sort === 'string' ? req.query.sort : 'recent';
+    const parsedQuery = ExercisesQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      return res.status(400).json({ error: 'Filtros de consulta inválidos.' });
+    }
+    const {
+      limit,
+      cursor,
+      search,
+      category,
+      muscle,
+      equipment,
+      media_type: mediaType,
+      drive_path: drivePath,
+      availability,
+      validation_status: validationStatus,
+      source_id: sourceId,
+      sort,
+    } = parsedQuery.data;
 
     let where = 'WHERE 1=1';
     const params: unknown[] = [];
@@ -352,6 +394,7 @@ async function startServer() {
       .prepare('UPDATE exercises SET validation_status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .run(parsed.data.validation_status, req.params.id);
     if (result.changes === 0) return res.status(404).json({ error: 'Exercício não encontrado.' });
+    writeAutoBackup(db);
     return res.json({ success: true });
   });
 
@@ -394,6 +437,7 @@ async function startServer() {
       );
 
     if (result.changes === 0) return res.status(404).json({ error: 'Exercício não encontrado.' });
+    writeAutoBackup(db);
     return res.json({ success: true });
   });
 
@@ -407,20 +451,22 @@ async function startServer() {
       const result = await processIdentificationBatch(db, parsed.data);
       return res.json({ success: true, ...result });
     } catch (err: unknown) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'Erro no Gemini.' });
+      console.error('Erro no lote Gemini:', err);
+      return res.status(502).json({ error: 'Erro temporário ao classificar exercícios com IA.' });
     }
   });
 
   app.post('/api/ai/smart-search', async (req, res) => {
     const parsed = SmartSearchSchema.safeParse(req.body);
     if (!parsed.success) {
-      return res.status(400).json({ error: 'Informe uma consulta válida.' });
+      return res.status(400).json({ error: 'Informe uma consulta válida (máximo 300 caracteres).' });
     }
     try {
       const result = await smartSearchExercises(db, parsed.data.query);
       return res.json(result);
     } catch (err: unknown) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : 'Erro na busca inteligente.' });
+      console.error('Erro na busca inteligente Gemini:', err);
+      return res.status(502).json({ error: 'Erro temporário ao executar a busca inteligente.' });
     }
   });
 
@@ -428,7 +474,7 @@ async function startServer() {
   app.get('/api/workouts', (_req, res) => {
     const workouts = db.prepare('SELECT * FROM workouts ORDER BY created_at DESC').all() as Array<Record<string, unknown>>;
     const itemsStmt = db.prepare(
-      `SELECT we.*, e.name, e.category, e.primary_muscle, e.equipment, e.media_type, e.drive_file_id, e.availability
+      `SELECT we.*, e.name, e.category, e.primary_muscle, e.equipment, e.media_type, e.drive_file_id, e.availability, e.public_link
        FROM workout_exercises we
        JOIN exercises e ON we.exercise_id = e.id
        WHERE we.workout_id = ?
@@ -452,6 +498,7 @@ async function startServer() {
       parsed.data.name,
       parsed.data.description ?? ''
     );
+    writeAutoBackup(db);
     return res.status(201).json({ success: true, id });
   });
 
@@ -486,6 +533,7 @@ async function startServer() {
       orderIdx
     );
 
+    writeAutoBackup(db);
     return res.status(201).json({ success: true, id });
   });
 
@@ -513,6 +561,7 @@ async function startServer() {
         req.params.workoutId
       );
     if (result.changes === 0) return res.status(404).json({ error: 'Item não encontrado.' });
+    writeAutoBackup(db);
     return res.json({ success: true });
   });
 
@@ -526,6 +575,7 @@ async function startServer() {
       ids.forEach((itemId, idx) => stmt.run(idx, itemId, req.params.workoutId));
     });
     tx(parsed.data.itemIds);
+    writeAutoBackup(db);
     return res.json({ success: true });
   });
 
@@ -534,13 +584,32 @@ async function startServer() {
       .prepare('DELETE FROM workout_exercises WHERE id = ? AND workout_id = ?')
       .run(req.params.itemId, req.params.workoutId);
     if (result.changes === 0) return res.status(404).json({ error: 'Item não encontrado.' });
+    writeAutoBackup(db);
     return res.json({ success: true });
   });
 
   app.delete('/api/workouts/:id', (req, res) => {
     const result = db.prepare('DELETE FROM workouts WHERE id = ?').run(req.params.id);
     if (result.changes === 0) return res.status(404).json({ error: 'Ficha não encontrada.' });
+    writeAutoBackup(db);
     return res.json({ success: true });
+  });
+
+  // ==================== BACKUP ROUTES ====================
+  app.get('/api/backup/export', (_req, res) => {
+    const payload = buildBackupPayload(db);
+    res.setHeader('Content-Disposition', 'attachment; filename="biblioteca-exercicios-backup.json"');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.send(JSON.stringify(payload, null, 2));
+  });
+
+  app.post('/api/backup/import', (req, res) => {
+    const parsed = BackupPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Arquivo de backup JSON inválido.', details: parsed.error.flatten() });
+    }
+    const summary = restoreBackupPayload(db, parsed.data);
+    return res.json({ success: true, ...summary });
   });
 
   // Vite middleware for dev, static dist for prod

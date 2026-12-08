@@ -1,6 +1,18 @@
+export type MediaMode = 'proxy' | 'embed' | 'auto';
+
+export type DriveAuthMode = 'service_account' | 'api_key' | 'none';
+
 export interface ServiceAccountInfo {
   configured: boolean;
+  mode: DriveAuthMode;
   clientEmail: string | null;
+}
+
+export interface LimitsInfo {
+  driveQuotaError: { value: string; updated_at: string } | null;
+  geminiQuotaError: { value: string; updated_at: string } | null;
+  pendingGeminiQuota: number;
+  lastBackupAt: string | null;
 }
 
 export interface Source {
@@ -21,6 +33,8 @@ export interface Source {
 export interface SourcesResponse {
   sources: Source[];
   serviceAccount: ServiceAccountInfo;
+  mediaMode: MediaMode;
+  limits: LimitsInfo;
 }
 
 export interface SyncRun {
@@ -64,6 +78,7 @@ export interface Exercise {
   duration_ms?: number | null;
   width?: number | null;
   height?: number | null;
+  public_link?: number | null;
   availability: 'disponivel' | 'alterado' | 'removido' | string;
   last_seen_run?: string | null;
   ai_confidence: number;
@@ -107,6 +122,7 @@ export interface WorkoutExercise {
   equipment: string;
   media_type: 'video' | 'image';
   drive_file_id: string;
+  public_link?: number | null;
   availability?: string;
   sets: number;
   reps: string;

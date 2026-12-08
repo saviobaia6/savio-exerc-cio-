@@ -11,13 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Exercise, ExerciseFiltersData, Source, Stats } from '../types';
+import type { Exercise, ExerciseFiltersData, MediaMode, Source, Stats } from '../types';
 import { EXERCISE_CATEGORIES, formatDurationShort } from './ExerciseModal';
 import { ExerciseMedia } from './ExerciseMedia';
 
 interface LibraryTabProps {
   stats: Stats;
   sources: Source[];
+  mediaMode: MediaMode;
   refreshTick: number;
   searchFocusTick: number;
   onSelectExercise: (exercise: Exercise) => void;
@@ -28,6 +29,7 @@ interface LibraryTabProps {
 export function LibraryTab({
   stats,
   sources,
+  mediaMode,
   refreshTick,
   searchFocusTick,
   onSelectExercise,
@@ -167,6 +169,9 @@ export function LibraryTab({
     setSmartLoading(true);
     try {
       const res = await api.smartSearch(searchInput.trim());
+      if (res.quotaExceeded) {
+        onNotify('info', res.explanation);
+      }
       setSmartMatchIds(res.matchingIds);
       setSmartExplanation(res.explanation);
     } catch (err) {
@@ -185,7 +190,9 @@ export function LibraryTab({
     setIdentifyingBatch(true);
     try {
       const res = await api.identifyBatch(sourceId === 'Todos' ? undefined : sourceId, 10);
-      if (res.processed === 0) {
+      if (res.quotaExceeded) {
+        onNotify('info', res.message || 'Cota do Gemini atingida. Itens restantes continuam pendentes.');
+      } else if (res.processed === 0) {
         onNotify('info', 'Não há exercícios pendentes de identificação.');
       } else {
         onNotify(
@@ -454,6 +461,8 @@ export function LibraryTab({
                     alt={ex.name}
                     mode="thumb"
                     availability={ex.availability}
+                    mediaMode={mediaMode}
+                    publicLink={ex.public_link}
                     className="w-full h-full"
                   />
 

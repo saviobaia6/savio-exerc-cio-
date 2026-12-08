@@ -36,6 +36,7 @@ export const EXERCISE_CATEGORIES = [
 interface ExerciseModalProps {
   exercise: Exercise;
   workouts: Workout[];
+  mediaMode: import('../types').MediaMode;
   initialEdit?: boolean;
   onClose: () => void;
   onUpdated: () => Promise<void> | void;
@@ -60,6 +61,7 @@ export function formatDurationShort(ms?: number | null): string {
 export function ExerciseModal({
   exercise,
   workouts,
+  mediaMode,
   initialEdit = false,
   onClose,
   onUpdated,
@@ -189,6 +191,8 @@ export function ExerciseModal({
             alt={exercise.name}
             mode="player"
             availability={exercise.availability}
+            mediaMode={mediaMode}
+            publicLink={exercise.public_link}
             className="w-full"
           />
 

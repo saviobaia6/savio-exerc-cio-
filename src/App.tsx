@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { api, clearMediaSignatureCache } from './api';
 import { googleSignIn, googleSignOut, initAuth } from './firebaseAuth';
-import type { Exercise, ServiceAccountInfo, Source, Stats, ToastMessage, Workout } from './types';
+import type { Exercise, LimitsInfo, MediaMode, ServiceAccountInfo, Source, Stats, ToastMessage, Workout } from './types';
 import { BottomNav, type AppTab } from './components/BottomNav';
 import { ExerciseModal } from './components/ExerciseModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
@@ -52,7 +52,15 @@ export default function App() {
   const [sources, setSources] = useState<Source[]>([]);
   const [serviceAccount, setServiceAccount] = useState<ServiceAccountInfo>({
     configured: false,
+    mode: 'none',
     clientEmail: null,
+  });
+  const [mediaMode, setMediaMode] = useState<MediaMode>('proxy');
+  const [limits, setLimits] = useState<LimitsInfo>({
+    driveQuotaError: null,
+    geminiQuotaError: null,
+    pendingGeminiQuota: 0,
+    lastBackupAt: null,
   });
   const [includeInactiveSources, setIncludeInactiveSources] = useState(false);
   const [stats, setStats] = useState<Stats>(EMPTY_STATS);
@@ -65,7 +73,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback((type: ToastMessage['type'], text: string) => {
-    const id = Math.random().toString(36).slice(2, 9);
+    const id = crypto.randomUUID();
     setToasts((prev) => [...prev.slice(-2), { id, type, text }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -92,6 +100,8 @@ export default function App() {
       ]);
       setSources(srcRes.sources);
       setServiceAccount(srcRes.serviceAccount);
+      setMediaMode(srcRes.mediaMode || 'proxy');
+      setLimits(srcRes.limits);
       setStats(statsRes);
       setWorkouts(workoutsRes);
     } catch (err) {
@@ -132,7 +142,7 @@ export default function App() {
   const handleHeaderSync = async () => {
     if (!serviceAccount.configured) {
       setActiveTab('sources');
-      notify('info', 'Configure a Conta de Serviço na aba Fontes para sincronizar.');
+      notify('info', 'Configure GOOGLE_SERVICE_ACCOUNT_JSON_B64 ou GOOGLE_API_KEY no servidor');
       return;
     }
     setSyncingHeader(true);
@@ -357,6 +367,7 @@ export default function App() {
             <LibraryTab
               stats={stats}
               sources={sources}
+              mediaMode={mediaMode}
               refreshTick={refreshTick}
               searchFocusTick={searchFocusTick}
               onSelectExercise={(exercise) => setSelectedModal({ exercise, edit: false })}
@@ -369,6 +380,8 @@ export default function App() {
             <SourcesTab
               sources={sources}
               serviceAccount={serviceAccount}
+              mediaMode={mediaMode}
+              limits={limits}
               includeInactive={includeInactiveSources}
               onToggleIncludeInactive={setIncludeInactiveSources}
               onRefreshAll={refreshAll}
@@ -379,6 +392,7 @@ export default function App() {
           {activeTab === 'validation' && (
             <ValidationTab
               stats={stats}
+              mediaMode={mediaMode}
               refreshTick={refreshTick}
               onSelectExercise={(exercise, openInEdit = false) =>
                 setSelectedModal({ exercise, edit: openInEdit })
@@ -391,6 +405,7 @@ export default function App() {
           {activeTab === 'workouts' && (
             <WorkoutsTab
               workouts={workouts}
+              mediaMode={mediaMode}
               onRefreshAll={refreshAll}
               onSelectExerciseById={handleSelectExerciseById}
               onNotify={notify}
@@ -410,6 +425,7 @@ export default function App() {
         <ExerciseModal
           exercise={selectedModal.exercise}
           workouts={workouts}
+          mediaMode={mediaMode}
           initialEdit={selectedModal.edit}
           onClose={() => setSelectedModal(null)}
           onUpdated={async () => {

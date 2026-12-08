@@ -3,20 +3,26 @@ import {
   AlertCircle,
   CheckCircle2,
   Copy,
+  Database,
+  Download,
   ExternalLink,
   FolderPlus,
   FolderSync,
+  Gauge,
   Loader2,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import { api } from '../api';
-import type { ServiceAccountInfo, Source, SyncRun } from '../types';
+import type { LimitsInfo, MediaMode, ServiceAccountInfo, Source, SyncRun } from '../types';
 
 interface SourcesTabProps {
   sources: Source[];
   serviceAccount: ServiceAccountInfo;
+  mediaMode: MediaMode;
+  limits: LimitsInfo;
   includeInactive: boolean;
   onToggleIncludeInactive: (val: boolean) => void;
   onRefreshAll: () => Promise<void> | void;
@@ -24,7 +30,7 @@ interface SourcesTabProps {
 }
 
 function formatDateBr(iso?: string | null): string {
-  if (!iso) return 'Nunca sincronizado';
+  if (!iso) return 'Nunca';
   try {
     return new Date(iso).toLocaleString('pt-BR', {
       day: '2-digit',
@@ -40,6 +46,8 @@ function formatDateBr(iso?: string | null): string {
 export function SourcesTab({
   sources,
   serviceAccount,
+  mediaMode,
+  limits,
   includeInactive,
   onToggleIncludeInactive,
   onRefreshAll,
@@ -49,8 +57,11 @@ export function SourcesTab({
   const [url, setUrl] = useState('');
   const [adding, setAdding] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [activeRuns, setActiveRuns] = useState<Record<string, SyncRun>>({});
   const pollersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const pollers = pollersRef.current;
@@ -159,6 +170,49 @@ export function SourcesTab({
     }
   };
 
+  const handleExportBackup = async () => {
+    setExporting(true);
+    try {
+      const data = await api.exportBackup();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = `biblioteca-exercicios-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+      onNotify('success', 'Backup JSON exportado com sucesso.');
+      await onRefreshAll();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Erro ao exportar backup.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImporting(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const res = await api.importBackup(parsed);
+      onNotify(
+        'success',
+        `Backup restaurado: ${res.exercisesUpdated} validações/edições e ${res.workoutsRestored} fichas.`
+      );
+      await onRefreshAll();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Arquivo de backup inválido.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Service Account Status Banner */}
@@ -178,23 +232,31 @@ export function SourcesTab({
             )}
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-white">
-                {serviceAccount.configured
+                {serviceAccount.mode === 'service_account'
                   ? 'Acesso Centralizado via Conta de Serviço'
-                  : 'Conta de Serviço do Google Drive não configurada'}
+                  : serviceAccount.mode === 'api_key'
+                  ? 'Acesso via Chave de API do Google Drive (Somente Leitura)'
+                  : 'Acesso ao Google Drive não configurado'}
               </h3>
-              {serviceAccount.configured ? (
+              {serviceAccount.mode === 'service_account' ? (
                 <p className="text-xs text-slate-200 mt-1 leading-relaxed">
                   Os usuários visualizam tudo dentro do aplicativo. Para autorizar uma pasta, compartilhe-a no Drive como{' '}
                   <strong>Leitor</strong> com o e-mail abaixo:
                 </p>
+              ) : serviceAccount.mode === 'api_key' ? (
+                <p className="text-xs text-slate-200 mt-1 leading-relaxed">
+                  Usando <code className="bg-slate-900 px-1.5 py-0.5 rounded">GOOGLE_API_KEY</code> no servidor. As
+                  pastas e mídias precisam estar compartilhadas no Drive como{' '}
+                  <strong>Qualquer pessoa com o link (Leitor)</strong>.
+                </p>
               ) : (
                 <p className="text-xs text-amber-200 mt-1 leading-relaxed">
-                  Configure <code className="bg-slate-900 px-1.5 py-0.5 rounded">GOOGLE_SERVICE_ACCOUNT_JSON_B64</code> no
-                  servidor para habilitar a leitura e sincronização de pastas.
+                  Configure GOOGLE_SERVICE_ACCOUNT_JSON_B64 ou GOOGLE_API_KEY no servidor para habilitar a leitura e
+                  sincronização de pastas.
                 </p>
               )}
 
-              {serviceAccount.clientEmail && (
+              {serviceAccount.mode === 'service_account' && serviceAccount.clientEmail && (
                 <div className="mt-2.5 flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 max-w-full">
                   <code className="text-xs text-cyan-300 truncate select-all">{serviceAccount.clientEmail}</code>
                   <button
@@ -219,6 +281,81 @@ export function SourcesTab({
             <FolderSync className="w-4 h-4" />
             Sincronizar fontes ativas
           </button>
+        </div>
+      </div>
+
+      {/* Painel de Limites & Backup (Custo Zero) */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Gauge className="w-5 h-5 text-cyan-400" />
+            <h3 className="text-sm font-semibold text-white">Painel de Limites e Custo Zero</h3>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs font-medium text-cyan-300 w-fit">
+            MEDIA_MODE: <strong className="uppercase">{mediaMode}</strong>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+            <div className="text-slate-300">Fila / Cota Gemini</div>
+            <div className="text-sm font-semibold text-white">
+              {limits.pendingGeminiQuota} aguardando identificação
+            </div>
+            <div className={limits.geminiQuotaError ? 'text-amber-300' : 'text-emerald-400'}>
+              {limits.geminiQuotaError ? limits.geminiQuotaError.value : 'Sem erro de cota recente'}
+            </div>
+          </div>
+
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+            <div className="text-slate-300">Limites Google Drive</div>
+            <div className="text-sm font-semibold text-white">
+              {mediaMode === 'embed'
+                ? 'Modo Embed (0 bytes no servidor)'
+                : mediaMode === 'auto'
+                ? 'Auto (Embed público / Proxy privado)'
+                : 'Proxy com cache LRU local'}
+            </div>
+            <div className={limits.driveQuotaError ? 'text-rose-300' : 'text-emerald-400'}>
+              {limits.driveQuotaError ? limits.driveQuotaError.value : 'Sem erro de cota recente'}
+            </div>
+          </div>
+
+          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+            <div className="flex items-center gap-1.5 text-slate-300">
+              <Database className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Backup de Validações e Treinos</span>
+            </div>
+            <div className="text-slate-200">Automático: {formatDateBr(limits.lastBackupAt)}</div>
+            <div className="flex flex-wrap gap-2 pt-0.5">
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={handleExportBackup}
+                className="min-h-11 px-3 rounded-xl bg-slate-800 active:bg-slate-700 text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                Exportar JSON
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-11 px-3 rounded-xl bg-cyan-600/20 border border-cyan-500/40 active:bg-cyan-600/30 text-xs font-semibold text-cyan-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                Importar backup
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

@@ -1,0 +1,44 @@
+# PROMPT DE CORREÇÃO — BIBLIOTECA INTELIGENTE DE EXERCÍCIOS
+
+Corrija o repositório atual SEM recriá-lo. Reaproveite tabelas, rotas, telas e o tema escuro (slate + cyan). Não duplique nada. Antes de editar, leia server.ts e src/App.tsx.
+
+## OBJETIVO
+Ler a pasta do Google Drive https://drive.google.com/drive/folders/1oYVSWQj4HO8hWCvMhZdMO-A2szQykQIX (ID: 1oYVSWQj4HO8hWCvMhZdMO-A2szQykQIX), catalogar vídeos e imagens e exibi-los DENTRO do app, sem o usuário abrir o Drive. Tudo com custo zero: não use Cloud Storage, Firebase Storage nem outro armazenamento pago. Os arquivos ficam no Drive.
+
+## DEFEITOS A CORRIGIR (confirmados no código)
+1. server.ts, rota /api/sources/:id/test-access: o catch grava "Conectado" quando a API falha. Remover. Em erro, devolver o status real (401 = Erro de acesso; 403/404 = Sem permissão; 5xx = Erro de acesso) e verificar se o ID é uma pasta (mimeType application/vnd.google-apps.folder) e se canListChildren é verdadeiro.
+2. server.ts, rota /api/drive/sync: remover o fallback que insere arquivos falsos ("Supino Reto.mp4", "Puxada Alta.gif"). Remover também o seed de exercícios e fontes falsas (drive_vid_001, file_count 45 e 1300). Em qualquer erro, NÃO inventar dados e NÃO marcar a fonte como Sincronizado.
+3. Sync sem paginação e sem recursão: usar pageSize 1000 com nextPageToken, percorrer todas as subpastas, filtrar trashed = false, usar supportsAllDrives e includeItemsFromAllDrives. Validar folder_id com /^[A-Za-z0-9_-]{10,}$/ antes de montar a query "q".
+4. file_count soma a cada sincronização: recalcular com COUNT(*) dos itens disponíveis da fonte.
+5. Sem detecção de mudanças: gravar md5Checksum, size, modifiedTime, mimeType, caminho da pasta, duração, largura e altura. Marcar cada item como disponivel, alterado ou removido (sem apagar registros nem treinos que os usam). Rodar a sincronização duas vezes seguidas deve dar 0 novos e não rebaixar nada.
+6. Sync síncrono e sem transação: executar em segundo plano com tabela sync_runs, gravar em lotes de 200 dentro de db.transaction e expor GET /api/drive/sync/:runId para a tela mostrar o progresso.
+7. Identificação "por IA" falsa: a regex por nome de arquivo e o ai_confidence fixo em 0.97 devem sair. Usar o Gemini com responseSchema (name, category, primary_muscle, secondary_muscles, equipment, movement_pattern, description, confidence) lendo o modelo de process.env.GEMINI_MODEL (nunca fixo no código). Padrão: classificar só com nome do arquivo e pasta; enviar imagem apenas se CLASSIFY_WITH_IMAGE=true. Fila com no máximo 3 chamadas simultâneas e retry com espera crescente; se a cota acabar, deixar "Aguardando identificação". Todo item continua "Aguardando validação" até um humano validar.
+8. Busca inteligente: parar de enviar o catálogo inteiro ao LLM. Filtrar antes por palavras-chave no SQL e enviar no máximo 100 candidatos, validando o tamanho de "query".
+9. Segurança: autenticar TODAS as rotas /api/* verificando o ID token do Firebase com firebase-admin (FIREBASE_PROJECT_ID). Remover o accessToken do Google do navegador e do corpo das requisições: o acesso ao Drive passa a ser só no servidor, por conta de serviço (GOOGLE_SERVICE_ACCOUNT_JSON_B64, escopo drive.readonly, apenas leitura; nunca alterar, mover ou excluir arquivos do Drive). Validar entradas com zod. Não devolver err.message cru ao cliente.
+10. App.tsx: o import() assíncrono do firebase-applet-config.json causa corrida (auth fica null quando o useEffect roda). Importar a configuração de forma estática, inicializar o Firebase uma única vez e registrar onAuthStateChanged corretamente. O login do Firebase passa a servir só para identificar o usuário do app. Remover "Conectar Conta Google", o selo "Auth Drive" e o falso "Autorização revogada".
+
+## MÍDIA DENTRO DO APP (hoje não existe player nem rota de mídia)
+- Criar GET /api/media/:fileId: só serve arquivos que existem no catálogo e não removidos; repassa o cabeçalho Range ao Drive (alt=media), devolve status 206 e os cabeçalhos content-type, content-length, content-range e accept-ranges; cancela o download se o cliente fechar. Para <video> e <img> (que não enviam Authorization), usar cookie de sessão ou URL assinada de curta duração com MEDIA_SIGNING_SECRET.
+- Criar GET /api/thumb/:fileId: miniatura de até 480 px com cache em disco por md5 (DATA_DIR/cache). Imagens: redimensionar com sharp. Vídeos: thumbnailLink com Bearer; se falhar, quadro via ffmpeg quando existir; por último, um placeholder SVG neutro. NUNCA usar foto do Unsplash nem imagem aleatória.
+- MEDIA_MODE = proxy | embed | auto. Em "embed", usar iframe https://drive.google.com/file/d/{ID}/preview e miniatura https://drive.google.com/thumbnail?id={ID}&sz=w480 (só quando o arquivo estiver compartilhado como "qualquer pessoa com o link"; gravar public_link na sincronização). Em "auto", escolher por arquivo. Cache do proxy limitado por MEDIA_CACHE_MB (padrão 200, descarte LRU). Em erro 403/429 do Drive, mostrar "Mídia temporariamente indisponível" e tentar de novo com espera.
+- No modal do exercício, usar <video controls playsInline loop muted preload="metadata" poster=...> para vídeos e <img> para imagens. Nada de <video> na grade da biblioteca.
+
+## PERSISTÊNCIA
+- Mover o SQLite para DATA_DIR e adicionar *.db, data/ e .env* ao .gitignore (manter .env.example).
+- Validações, edições e treinos NÃO podem se perder em reinício: oferecer Exportar e Importar backup (JSON) na tela de Fontes e gerar backup automático após cada validação. O catálogo pode ser refeito pela sincronização.
+- Migrações aditivas com PRAGMA user_version. Novas colunas em exercises: drive_md5, drive_size, drive_modified_time, drive_mime_type, drive_path, duration_ms, width, height, availability, last_seen_run, public_link. Em sources: active, last_error, last_run_id. Marcar as fontes antigas como active = 0 e cadastrar a nova a partir de DRIVE_DEFAULT_FOLDER_ID.
+
+## INTERFACE MOBILE-FIRST
+- Remover max-w-md mx-auto do container raiz; usar min-h-dvh, viewport-fit=cover e env(safe-area-inset-*). index.html em pt-BR com título "Biblioteca Inteligente de Exercícios".
+- Barra de navegação fixa na base (Biblioteca, Fontes, Validação, Treinos, com badge em Validação) abaixo de md; abas ou barra lateral no desktop.
+- Alvos de toque de no mínimo 44 px; texto mínimo de 12 px (eliminar todo text-[10px] e text-[11px]); sem efeitos só de hover; contraste mínimo 4,5:1; aria-label em botões só com ícone.
+- Trocar todos os alert() por toasts (aria-live="polite") e confirmações em bottom sheet.
+- Biblioteca: busca fixa no topo, filtros em chips roláveis e em bottom sheet, grade de 2 colunas no celular (3 em sm, 4 em lg), lazy loading e rolagem infinita com paginação (limit e cursor) em /api/exercises. Ocultar itens removidos por padrão.
+- Modal do exercício em tela cheia no celular, com o vídeo no topo e botões Editar e Adicionar ao treino fixos na base.
+- Validação em um toque: lista por menor confiança, botões Aprovar e Corrigir de 48 px.
+- PWA instalável (manifest + service worker apenas do shell; nunca cachear /api, /api/media nem /api/thumb).
+
+## ENGENHARIA
+- Ativar "strict": true no tsconfig.json e eliminar os "any".
+- Dividir server.ts em db/, routes/, drive/ e middleware/, e App.tsx em componentes por aba. Usar crypto.randomUUID() no lugar de Math.random() para IDs.
+-

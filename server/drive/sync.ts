@@ -3,9 +3,12 @@ import type Database from 'better-sqlite3';
 import {
   walkMedia as defaultWalkMedia,
   checkFolderAccess as defaultCheckFolderAccess,
+  isPublicLink,
+  redactDriveKeyFromText,
   type DriveFile,
   type FolderAccessResult,
 } from './client';
+import { setAppMeta } from '../db/backup';
 
 export interface SourceRecord {
   id: string;
@@ -54,7 +57,7 @@ export async function runSync(
     );
 
     const findByDriveId = db.prepare(
-      `SELECT id, drive_md5, drive_modified_time, availability FROM exercises WHERE drive_file_id = ?`
+      `SELECT id, drive_md5, drive_modified_time, availability, public_link FROM exercises WHERE drive_file_id = ?`
     );
 
     const insert = db.prepare(`
@@ -62,19 +65,19 @@ export async function runSync(
         id, name, slug, category, primary_muscle, equipment, media_type,
         drive_file_id, drive_file_url, source_id, drive_md5, drive_size,
         drive_modified_time, drive_mime_type, drive_path, duration_ms,
-        width, height, availability, last_seen_run,
+        width, height, public_link, availability, last_seen_run,
         identification_status, validation_status, ai_confidence
       ) VALUES (
         @id, @name, @slug, 'Não classificado', 'Não identificado', 'Não identificado', @media_type,
         @drive_file_id, @drive_file_url, @source_id, @md5, @size,
         @modified, @mime, @path, @duration,
-        @width, @height, 'disponivel', @run,
+        @width, @height, @publicLink, 'disponivel', @run,
         'Aguardando identificação', 'Aguardando validação', 0
       )
     `);
 
     const touch = db.prepare(`
-      UPDATE exercises SET last_seen_run = ?, availability = 'disponivel' WHERE id = ?
+      UPDATE exercises SET last_seen_run = ?, public_link = ?, availability = 'disponivel' WHERE id = ?
     `);
 
     const updateChanged = db.prepare(`
@@ -87,6 +90,7 @@ export async function runSync(
         duration_ms = @duration,
         width = @width,
         height = @height,
+        public_link = @publicLink,
         availability = 'alterado',
         last_seen_run = @run,
         identification_status = CASE
@@ -101,7 +105,13 @@ export async function runSync(
     const flush = db.transaction((items: Array<DriveFile & { path: string }>) => {
       for (const f of items) {
         const row = findByDriveId.get(f.id) as
-          | { id: string; drive_md5: string | null; drive_modified_time: string | null; availability: string }
+          | {
+              id: string;
+              drive_md5: string | null;
+              drive_modified_time: string | null;
+              availability: string;
+              public_link: number | null;
+            }
           | undefined;
 
         const meta = {
@@ -113,17 +123,19 @@ export async function runSync(
           duration: f.videoMediaMetadata?.durationMillis ? Number(f.videoMediaMetadata.durationMillis) : null,
           width: f.videoMediaMetadata?.width ?? f.imageMediaMetadata?.width ?? null,
           height: f.videoMediaMetadata?.height ?? f.imageMediaMetadata?.height ?? null,
+          publicLink: isPublicLink(f) ? 1 : 0,
           run: runId,
         };
 
         if (!row) {
           const cleanName = f.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim() || f.name;
-          const slug = cleanName
-            .toLowerCase()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-|-$/g, '') || 'exercicio';
+          const slug =
+            cleanName
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-|-$/g, '') || 'exercicio';
 
           insert.run({
             id: crypto.randomUUID(),
@@ -140,7 +152,7 @@ export async function runSync(
           updateChanged.run({ id: row.id, ...meta });
           counters.alterados++;
         } else {
-          touch.run(runId, row.id);
+          touch.run(runId, meta.publicLink, row.id);
         }
       }
     });
@@ -181,8 +193,14 @@ export async function runSync(
          finished_at = CURRENT_TIMESTAMP
        WHERE id = ?`
     ).run(counters.total, counters.novos, counters.alterados, counters.removidos, runId);
+
+    setAppMeta(db, 'drive_last_quota_error', null);
   } catch (e: unknown) {
-    const errMsg = e instanceof Error ? e.message : String(e);
+    const rawMsg = e instanceof Error ? e.message : String(e);
+    const errMsg = redactDriveKeyFromText(rawMsg);
+    if (/429|quota|rate.?limit|limite de uso/i.test(errMsg)) {
+      setAppMeta(db, 'drive_last_quota_error', errMsg);
+    }
     db.prepare(
       `UPDATE sync_runs SET
          status = 'erro', error = ?,

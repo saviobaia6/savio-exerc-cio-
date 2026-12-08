@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Edit3, ShieldCheck, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import type { Exercise, Stats } from '../types';
+import type { Exercise, MediaMode, Stats } from '../types';
 import { ExerciseMedia } from './ExerciseMedia';
 
 interface ValidationTabProps {
   stats: Stats;
+  mediaMode: MediaMode;
   refreshTick: number;
   onSelectExercise: (exercise: Exercise, openInEdit?: boolean) => void;
   onRefreshAll: () => Promise<void> | void;
@@ -14,6 +15,7 @@ interface ValidationTabProps {
 
 export function ValidationTab({
   stats,
+  mediaMode,
   refreshTick,
   onSelectExercise,
   onRefreshAll,
@@ -184,6 +186,8 @@ export function ValidationTab({
                       alt={ex.name}
                       mode="thumb"
                       availability={ex.availability}
+                      mediaMode={mediaMode}
+                      publicLink={ex.public_link}
                       className="w-full h-full"
                     />
                   </button>
