@@ -1,0 +1,69 @@
+# ADITIVO — INTEGRAÇÃO DA TERCEIRA FONTE DE EXERCÍCIOS
+
+Adicionar uma terceira origem de conteúdo à Biblioteca Inteligente de Exercícios.
+
+**FONTE 03 — GOOGLE DRIVE**
+
+Link:
+https://drive.google.com/drive/folders/1oYVSWQj4HO8hWCvMhZdMO-A2szQykQIX?usp=sharing
+
+ID:
+`1oYVSWQj4HO8hWCvMhZdMO-A2szQykQIX`
+
+## 1. Integração
+
+- Cadastrar a pasta como terceira fonte independente.
+- Conectar por meio da API oficial do Google Drive.
+- Verificar permissões de acesso.
+- Listar vídeos, imagens e subpastas.
+- Importar metadados e links de origem.
+- Preservar a localização original dos arquivos.
+- Permitir sincronização individual e geral.
+
+## 2. Consolidação das três fontes
+
+Manter as três origens independentes, mas disponibilizar todo o conteúdo em uma única biblioteca.
+
+Cada arquivo deverá registrar:
+- ID da origem.
+- ID original do arquivo no Drive.
+- Nome original.
+- Formato.
+- Link de acesso.
+- Data da última sincronização.
+- Status de processamento.
+
+## 3. Identificação e deduplicação
+
+Comparar os arquivos das três fontes para identificar:
+- Vídeos repetidos.
+- Animações semelhantes.
+- Exercícios com nomes diferentes, mas mesma execução.
+- Variações legítimas do mesmo exercício.
+
+Não excluir arquivos nem eliminar exercícios automaticamente. Permitir revisão e associação de mídias ao mesmo cadastro quando apropriado.
+
+## 4. Interface mobile
+
+Na tela Fontes de Conteúdo, apresentar três cards:
+
+- Fonte 01 — Animações de Treinos.
+- Fonte 02 — 1.300 Animações de Treinos.
+- Fonte 03 — Nova Biblioteca de Exercícios.
+
+Cada card deverá apresentar dados reais:
+- Estado da conexão.
+- Quantidade de arquivos encontrados.
+- Quantidade de vídeos.
+- Quantidade de imagens.
+- Quantidade processada.
+- Quantidade pendente.
+- Última sincronização.
+
+Adicionar botão para conectar, sincronizar e visualizar os arquivos de cada fonte.
+
+## 5. Critério de conclusão
+
+Considerar a integração concluída somente quando as três pastas estiverem efetivamente acessíveis pela API, seus arquivos forem listados e a pré-visualização funcionar conforme as permissões de cada mídia.
+
+Não simular conexão, arquivos, quantidades ou resultados de processamento.
